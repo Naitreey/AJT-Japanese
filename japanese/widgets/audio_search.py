@@ -5,7 +5,6 @@ import enum
 import functools
 import subprocess
 import typing
-from typing import cast
 
 from anki.sound import SoundOrVideoTag
 from anki.utils import no_bundled_libs
@@ -15,30 +14,24 @@ from aqt.qt import *
 from aqt.utils import tooltip, tr
 
 from ..ajt_common.restore_geom_dialog import AnkiSaveAndRestoreGeomDialog
-from ..ajt_common.utils import find_executable, ui_translate
+from ..ajt_common.utils import find_executable, open_file, ui_translate
 from ..audio_manager.abstract import AnkiAudioSourceManagerABC
 from ..audio_manager.basic_types import FileUrlData
 from ..audio_manager.download_results import (
     FileSaveResults,
     calc_tooltip_offset,
     format_report_errors_msg,
+    is_bloop_placeholder,
+    reserve_files,
 )
 from ..audio_manager.forvo_client import ForvoClient, FullForvoResult
 from ..helpers.consts import ADDON_NAME
-from ..helpers.file_ops import open_file
 from ..helpers.misc import strip_html_and_media
 from .audio_serach_result_label import AudioSearchResultLabel
 from .audio_sources import SourceEnableCheckbox
 
-if mw is None:
-
-    def strip_html_and_media(text: str) -> str:
-        return text  # noop
-
-
-class FileSaveResultsProtocol(typing.Protocol):
-    successes: list
-    fails: list
+TOOLTIP_ERROR_PERIOD_MS = 7000
+TOOLTIP_LOADING_PERIOD_MS = 2000
 
 
 class SearchBar(QWidget):
@@ -46,7 +39,7 @@ class SearchBar(QWidget):
     Combines a line edit and a search button.
     """
 
-    def __init__(self, parent=None) -> None:
+    def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._search_line = QLineEdit()
         self._search_button = QPushButton("Search")
@@ -99,7 +92,7 @@ class SearchResultsTable(QTableWidget):
     play_requested = pyqtSignal(FileUrlData)
     open_requested = pyqtSignal(FileUrlData)
 
-    def __init__(self, parent=None) -> None:
+    def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._last_results: list[FileUrlData] = []
         self.verticalHeader().setVisible(False)
@@ -170,10 +163,10 @@ class SearchLock:
 
 class AudioSearchDialog(QDialog):
     _audio_manager: AnkiAudioSourceManagerABC
-    _forvo_client: typing.Optional[ForvoClient]
+    _forvo_client: ForvoClient | None
 
     def __init__(
-        self, audio_manager: AnkiAudioSourceManagerABC, forvo_client: typing.Optional[ForvoClient], parent=None
+        self, audio_manager: AnkiAudioSourceManagerABC, forvo_client: ForvoClient | None, parent: QWidget | None = None
     ) -> None:
         super().__init__(parent)
         self.setMinimumSize(600, 400)
@@ -208,13 +201,13 @@ class AudioSearchDialog(QDialog):
         qconnect(self._table_widget.play_requested, self._play_audio_file)
         qconnect(self._table_widget.open_requested, self._open_audio_file)
 
-    def _play_audio_file(self, file: FileUrlData):
+    def _play_audio_file(self, file: FileUrlData) -> None:
         """
         This method requires Anki to be running.
         """
         pass
 
-    def _open_audio_file(self, file: FileUrlData):
+    def _open_audio_file(self, file: FileUrlData) -> None:
         """
         This method requires Anki to be running.
         """
@@ -237,7 +230,7 @@ class AudioSearchDialog(QDialog):
             combo.setMinimumWidth(120)
             combo.setMaximumWidth(200)
             combo.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
-        cast(QDialog, self._search_bar).setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
+        self._search_bar.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
         return layout
 
     @property
@@ -247,7 +240,7 @@ class AudioSearchDialog(QDialog):
     def files_to_add(self) -> list[FileUrlData]:
         return self._table_widget.files_to_add()
 
-    def search(self, search_text: typing.Optional[str] = None) -> None:
+    def search(self, search_text: str | None = None) -> None:
         if self._search_lock.is_searching():
             return
         self._table_widget.clear()
@@ -300,37 +293,50 @@ class AudioSearchDialog(QDialog):
         return self._dest_field_selector.currentText()
 
 
+def has_real_media_file(desired_filename: str) -> bool:
+    """Return True when the media collection has a playable, non-placeholder file."""
+    assert mw and mw.col, "Anki must be running to access Collection."
+    return mw.col.media.have(desired_filename) and not is_bloop_placeholder(desired_filename)
+
+
 class AnkiAudioSearchDialog(AudioSearchDialog, AnkiSaveAndRestoreGeomDialog):
     name: str = "ajt__audio_search_dialog"
 
     def _play_audio_file(self, file: FileUrlData) -> None:
         if os.path.isfile(file.url):
             return sound.av_player.play_tags([SoundOrVideoTag(filename=file.url)])
-        elif mw.col.media.have(file.desired_filename):
+        elif has_real_media_file(file.desired_filename):
             return sound.av_player.play_tags([SoundOrVideoTag(filename=file.desired_filename)])
         else:
             # file is not located on this computer and needs to be downloaded first.
             self._search_result_label.set_downloading(file.desired_filename)
-            return self._audio_manager.download_and_save_tags(
-                hits=[file],
+            reserved = reserve_files([file])
+            return self._audio_manager.download_reserved(
+                reserved=reserved,
                 on_finish=self._handle_and_play_download_result,
             )
 
     def _handle_and_play_download_result(self, results: FileSaveResults) -> None:
         self._search_result_label.hide_count()
-        sound.av_player.play_tags([SoundOrVideoTag(filename=result.desired_filename) for result in results.successes])
+        sound.av_player.play_tags([SoundOrVideoTag(filename=result.actual_filename) for result in results.successes])
         if results.fails and (txt := format_report_errors_msg(results.fails)):
-            tooltip(msg=txt, parent=self, period=7000, y_offset=calc_tooltip_offset(len(results.fails)))
+            tooltip(
+                msg=txt,
+                parent=self,
+                period=TOOLTIP_ERROR_PERIOD_MS,
+                y_offset=calc_tooltip_offset(len(results.fails)),
+            )
 
     def _open_audio_file(self, file: FileUrlData) -> None:
-        tooltip(tr.qt_misc_loading(), period=1000)
-
+        tooltip(tr.qt_misc_loading(), period=TOOLTIP_LOADING_PERIOD_MS)
+        assert mw and mw.col, "Collection must be opened."
         if os.path.isfile(file.url):
-            return open_file(file.url)
-        elif mw.col.media.have(file.desired_filename):
-            return open_file(os.path.join(mw.col.media.dir(), file.desired_filename))
-        with no_bundled_libs():
-            return QDesktopServices.openUrl(QUrl(file.url))
+            open_file(file.url)
+        elif has_real_media_file(file.desired_filename):
+            open_file(os.path.join(mw.col.media.dir(), file.desired_filename))
+        else:
+            with no_bundled_libs():
+                QDesktopServices.openUrl(QUrl(file.url))
 
     def _search_forvo(self, search_text: str) -> None:
         """
@@ -344,30 +350,30 @@ class AnkiAudioSearchDialog(AudioSearchDialog, AnkiSaveAndRestoreGeomDialog):
             return
 
         self._search_result_label.hide_count()
-
-        def search_on_forvo(_col) -> FullForvoResult:
-            """
-            Search and collect results from Forvo
-            """
-            return self._forvo_client.full_search(search_text)
-
-        def set_search_results(results: FullForvoResult) -> None:
-            self._table_widget.populate_with_results(results.files)
-            self._search_result_label.set_count(results)
-            self._search_lock.set_searching(False)
-
-        def on_exception(exception: Exception) -> None:
-            self._search_lock.set_searching(False)
-            self._search_result_label.set_error(exception)
-
         self._search_lock.set_searching(True)
         (
             QueryOp(
                 parent=self,
-                op=search_on_forvo,
-                success=set_search_results,
+                op=functools.partial(self._search_on_forvo, search_text=search_text),
+                success=self._set_search_results,
             )
-            .failure(on_exception)
+            .failure(self._on_search_exception)
             .without_collection()
             .run_in_background()
         )
+
+    def _search_on_forvo(self, _col: object, *, search_text: str) -> FullForvoResult:
+        """Search and collect results from Forvo (QueryOp operation)."""
+        assert self._forvo_client, "Forvo client must be set."
+        return self._forvo_client.full_search(search_text)
+
+    def _set_search_results(self, results: FullForvoResult) -> None:
+        """Populate the results table and clear the searching state."""
+        self._table_widget.populate_with_results(results.files)
+        self._search_result_label.set_count(results)
+        self._search_lock.set_searching(False)
+
+    def _on_search_exception(self, exception: Exception) -> None:
+        """Clear the searching state and show the search error."""
+        self._search_lock.set_searching(False)
+        self._search_result_label.set_error(exception)

@@ -4,7 +4,7 @@
 import enum
 import re
 import typing
-from types import SimpleNamespace
+from collections.abc import Iterable
 
 import anki.httpclient
 import bs4
@@ -38,15 +38,15 @@ class AddDefBehavior(enum.Enum):
     prepend = enum.auto(), lambda field_value, fetched_value: f"{fetched_value}{DEF_SEP}{field_value}"
     replace = enum.auto(), lambda field_value, fetched_value: fetched_value
 
-    def format(self, field_value: str, fetched_value: str):
+    def format(self, field_value: str, fetched_value: str) -> str:
         return self.value[-1](field_value, fetched_value).removeprefix(DEF_SEP).removesuffix(DEF_SEP)
 
 
-def format_get_url(headword: str, dict_name: DictName, search_type: SearchType):
+def format_get_url(headword: str, dict_name: DictName, search_type: SearchType) -> str:
     return f"{SITE_URL}/dict/{dict_name.value}/{search_type.name}/{headword}"
 
 
-class SakuraParisConfig(typing.Protocol):
+class SakuraParisConfig(typing.NamedTuple):
     timeout: int
     remove_marks: bool
     dict_name: DictName
@@ -76,37 +76,40 @@ class SakuraParisClient(anki.httpclient.HttpClient):
                 return ""
             return DEF_SEP.join(self._parse_result(r.text))
 
-    def _parse_result(self, html_page: str) -> typing.Iterable[str]:
+    def _parse_result(self, html_page: str) -> Iterable[str]:
         soup = BeautifulSoup(html_page, "html.parser")
         for node in soup.find_all("div", class_="content"):
             del node["class"]
             self._trim_node(node)
             yield str(node).strip().replace("\n", DEF_SEP)
 
-    def _trim_node(self, doc: bs4.Tag):
+    def _trim_node(self, doc: bs4.Tag) -> None:
         if self._config.remove_marks:
             for node in doc("mark"):
                 node.decompose()
         for node in doc("sub"):
             node.decompose()
         for node in doc("a", href=self._re_self_link):
-            node["href"] = f'{SITE_URL}{node["href"]}'
+            node["href"] = f"{SITE_URL}{node['href']}"
         for node in doc(src=self._re_self_link):
-            node["src"] = f'{SITE_URL}{node["src"]}'
+            node["src"] = f"{SITE_URL}{node['src']}"
 
 
 # Debug
 ##########################################################################
 
 
-def main():
-    config = SimpleNamespace(
+def main() -> None:
+    config = SakuraParisConfig(
         timeout=10,
         remove_marks=False,
         dict_name=DictName.meikyou,
         search_type=SearchType.exact,
+        source="VocabKanji",
+        destination="VocabDef",
+        behavior=AddDefBehavior.append,
     )
-    client = SakuraParisClient(typing.cast(SakuraParisConfig, config))
+    client = SakuraParisClient(config)
     print(client.fetch_def("故郷"))
 
 

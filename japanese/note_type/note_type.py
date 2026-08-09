@@ -18,19 +18,10 @@ from ..config_view import config_view as cfg
 from ..helpers.consts import ADDON_NAME
 from ..helpers.profiles import ProfileFurigana
 from ..tasks import note_type_matches
-from .bundled_files import BUNDLED_CSS_FILE, BundledCSSFile, get_file_version
+from .bundled_files import BUNDLED_CSS_FILE
 from .files_in_col_media import FileInCollection, find_ajt_scripts_in_collection
 from .imports import ensure_css_imports, ensure_js_imports
 from .types import ChangeImportsAction, RelevantModelSearchResult
-
-
-def not_recent_version(file: BundledCSSFile) -> bool:
-    return file.version > get_file_version(file.path_in_col()).version
-
-
-def save_to_col(file: BundledCSSFile) -> None:
-    with open(file.path_in_col(), "w", encoding="utf-8") as of:
-        of.write(file.text_content)
 
 
 def is_debug_enabled() -> bool:
@@ -40,15 +31,6 @@ def is_debug_enabled() -> bool:
     return "QTWEBENGINE_REMOTE_DEBUGGING" in os.environ
 
 
-def ensure_bundled_css_file_saved() -> None:
-    """
-    Save the AJT Japanese CSS file to the 'collection.media' folder.
-    """
-    if not_recent_version(BUNDLED_CSS_FILE) or is_debug_enabled():
-        save_to_col(BUNDLED_CSS_FILE)
-        print(f"Created new file: {BUNDLED_CSS_FILE.name_in_col}")
-
-
 def field_names_from_model_dict(model_dict: AnkiNoteTypeDict) -> frozenset[str]:
     """
     Return all field names in the provided note type, e.g. ["VocabKanji", "SentKanji", "VocabDef"].
@@ -56,7 +38,7 @@ def field_names_from_model_dict(model_dict: AnkiNoteTypeDict) -> frozenset[str]:
     return frozenset(get_model_field_names(model_dict))
 
 
-def is_relevant_model(model_dict: Optional[AnkiNoteTypeDict]) -> bool:
+def is_relevant_model(model_dict: AnkiNoteTypeDict | None) -> bool:
     assert model_dict, "model dict must not be None"
     all_field_names = field_names_from_model_dict(model_dict)
     return any(
@@ -78,7 +60,7 @@ def collect_all_relevant_models() -> Sequence[RelevantModelSearchResult]:
     assert mw
     return [
         RelevantModelSearchResult(nameid=model, is_relevant=is_relevant_model(mw.col.models.get(model.id)))
-        for model in mw.col.models.all_names_and_ids() # fmt: skip
+        for model in mw.col.models.all_names_and_ids()  # fmt: skip
     ]
 
 
@@ -150,14 +132,10 @@ def on_model_updated(notetype: AnkiNoteTypeDict, skip_checks: bool = False) -> N
 
 
 def prepare_note_types() -> None:
-    if not cfg.insert_scripts_into_templates:
-        # Global switch (in Advanced settings, not shown in the GUI settings.)
-        return
     if not (models := collect_all_relevant_models()):
         return
     if any(model.is_relevant for model in models):
         # Add scripts to templates only if the user has profiles (tasks) where furigana needs to be generated.
-        ensure_bundled_css_file_saved()
         remove_old_file_versions()
 
     ensure_imports_added_or_removed(models)

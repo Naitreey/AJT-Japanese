@@ -4,7 +4,7 @@ import abc
 import pathlib
 import sqlite3
 import typing
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from typing import Optional
 
 from ..pitch_accents.common import AccDictRawTSVEntry
@@ -37,7 +37,7 @@ PITCH_TABLES_SCHEMA_NAME: typing.Final[str] = "pitch"
 
 class PitchSqlite3Buddy(Sqlite3BuddyABC, abc.ABC):
     _db_path: pathlib.Path
-    _con: Optional[sqlite3.Connection]
+    _con: sqlite3.Connection | None
 
     def prepare_pitch_accents_table(self, is_new_file: bool) -> None:
         """
@@ -91,7 +91,7 @@ class PitchSqlite3Buddy(Sqlite3BuddyABC, abc.ABC):
             assert len(result) == 1
             return int(result[0])
 
-    def insert_pitch_accent_data(self, rows: typing.Iterable[AccDictRawTSVEntry], provider_name: str) -> None:
+    def insert_pitch_accent_data(self, rows: Iterable[AccDictRawTSVEntry], provider_name: str) -> None:
         query = """
         INSERT INTO pitch_accents_formatted
         ( headword, raw_headword, katakana_reading, html_notation, pitch_number, frequency, source )
@@ -108,7 +108,7 @@ class PitchSqlite3Buddy(Sqlite3BuddyABC, abc.ABC):
 
     def search_pitch_accents(
         self,
-        word: Optional[str],
+        word: str | None,
         prefer_provider_name: str,
         select_keys: Sequence[str] = PITCH_RETRIEVE_KEYS,
     ) -> list[sqlite3.Row]:
@@ -116,7 +116,7 @@ class PitchSqlite3Buddy(Sqlite3BuddyABC, abc.ABC):
         # Return relevant rows from the user's data if they can be found.
         # Otherwise, return all results for the target word.
         query = f"""
-        SELECT DISTINCT {', '.join(select_keys)} FROM (
+        SELECT DISTINCT {", ".join(select_keys)} FROM (
             WITH all_results AS (
                 SELECT * FROM pitch_accents_formatted
                 WHERE ( headword = ? OR katakana_reading = ? )

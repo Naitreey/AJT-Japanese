@@ -7,6 +7,7 @@ try:
 
     beartype_this_package()
 except ImportError:
+    print("Note: beartype is disabled in this session.")
     pass
 
 import sys
@@ -27,8 +28,9 @@ def start_addon() -> None:
     )
     from .helpers.webview_utils import anki_addon_set_web_exports
     from .note_type import note_type
+    from .pitch_artist import artist_dialog
 
-    # Ensure that css and other resources are loaded.
+    # Ensure that CSS and other resources are loaded.
     anki_addon_set_web_exports()
 
     tasks.init()
@@ -40,6 +42,7 @@ def start_addon() -> None:
     welcome_dialog.init()
     note_type.init()
     kanjigrid_addon.init()
+    artist_dialog.init()
 
 
 if mw and "pytest" not in sys.modules:

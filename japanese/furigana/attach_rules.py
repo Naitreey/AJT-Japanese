@@ -52,8 +52,10 @@ DETACH_WORDS: Final[frozenset[str]] = frozenset((
     "おる",
     "ある",
     "な",
+    "なんか",
     "じゃ",
     "らしい",
+    "らっしゃっ",
     "し",
     "も",
     "ほど",
@@ -67,7 +69,7 @@ DETACH_WORDS: Final[frozenset[str]] = frozenset((
     "として",
     "よ",
     "を",
-    "わ", # ドカ食いすると太りますわよ
+    "わ",  # ドカ食いすると太りますわよ
 ))
 DETACH_HEADWORDS: Final[frozenset[str]] = frozenset((
     "おいしい",
@@ -102,8 +104,11 @@ DETACH_HEADWORDS: Final[frozenset[str]] = frozenset((
     "おる",
     "ある",
     "な",
+    "なんか",
     "じゃ",
     "らしい",
+    "らっしゃる",
+    "いらっしゃる",
     "し",
     "も",
     "ほど",
@@ -138,6 +143,7 @@ TAPE_PAIRS: Final[frozenset[tuple[str, str]]] = frozenset((
     ("が", "って"),
     ("て", "くる"),
     ("し", "なさい"),
+    ("ん", "だ"),  # 死んだ
 ))
 DETACH_PAIRS: Final[frozenset[tuple[str, str]]] = frozenset((
     ("て", "なく"),
@@ -147,4 +153,5 @@ DETACH_PAIRS: Final[frozenset[tuple[str, str]]] = frozenset((
     ("しく", "なかっ"),
     ("て", "い"),
     ("たく", "ない"),
+    ("たり", "する"),
 ))

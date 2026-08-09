@@ -2,22 +2,29 @@
 # License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
 
 import abc
+import pathlib
 import re
-from typing import Optional
 
 import aqt
 from aqt import gui_hooks
-from aqt.editor import Editor, EditorWebView
+from aqt.editor import Editor
 from aqt.qt import *
-from aqt.utils import tooltip
+from aqt.utils import show_warning, tooltip
 from aqt.webview import AnkiWebView
 
-from .config_view import config_view as cfg
+from .config_view import JapaneseConfig, get_global_config
+from .database.sqlite3_buddy import Sqlite3Buddy
+from .furigana.gen_furigana import FuriganaGen, get_global_furigana_generator
 from .helpers.goldendict_lookups import GD_PROGRAM_NAME, lookup_goldendict
 from .helpers.half_kata import to_half_width_katakana
+from .helpers.regex import RE_SPACES
 from .mecab_controller.kana_conv import to_hiragana, to_katakana
 from .mecab_controller.unify_readings import literal_pronunciation
-from .reading import generate_furigana
+
+NEW_EDITOR_PASTE_UNSUPPORTED = (
+    "Anki's new editor does not currently expose paste support for add-ons. "
+    "Please report this to Anki's developers if you want this action to work there."
+)
 
 
 class ContextMenuAction(abc.ABC):
@@ -28,9 +35,22 @@ class ContextMenuAction(abc.ABC):
         super().__init_subclass__(**kwargs)
         cls.subclasses.append(cls)
 
-    def __init__(self, editor: Optional[Editor] = None, webview: Optional[AnkiWebView] = None) -> None:
+    def __init__(
+        self,
+        cfg: JapaneseConfig,
+        *,
+        fgen: FuriganaGen,
+        editor: Editor | None = None,
+        webview: AnkiWebView | None = None,
+        accent_db_path: pathlib.Path | None = None,
+    ) -> None:
+        self._cfg = cfg
+        self._fgen = fgen
+        self._accent_db_path = accent_db_path
         self.editor = editor
-        self.webview = webview or editor.web
+        self.webview = webview or (editor.web if editor else None)
+        if not self.webview:
+            raise ValueError("webview or editor must be provided")
 
     def _parent_window(self) -> QWidget:
         if self.editor:
@@ -39,9 +59,8 @@ class ContextMenuAction(abc.ABC):
             return self.webview.window() or aqt.mw
         raise RuntimeError("Parent should be passed to instance.")
 
-    @classmethod
-    def enabled(cls) -> bool:
-        return cfg.context_menu.get(cls.key)
+    def is_enabled(self) -> bool:
+        return self._cfg.context_menu.get(self.key)
 
     @property
     @abc.abstractmethod
@@ -54,7 +73,7 @@ class ContextMenuAction(abc.ABC):
         pass
 
     @abc.abstractmethod
-    def action(self, text: str) -> Optional[str]:
+    def action(self, text: str) -> str | None:
         """
         When None is returned,
         it is a sign that nothing should be modified in the Editor's field.
@@ -62,25 +81,38 @@ class ContextMenuAction(abc.ABC):
         """
         pass
 
-    def get_selected_text(self) -> Optional[str]:
+    def get_selected_text(self) -> str | None:
         if self.editor is not None and self.editor.currentField is None:
             return None
         if len(sel_text := self.webview.selectedText()) > 0:
             return sel_text
         return None
 
+    def _try_paste_text(self, sel_text: str) -> None:
+        """Run the action and paste its result into the editor unless the action returns None."""
+        result = self.action(sel_text)
+        if result is None or self.editor is None:
+            return
+        try:
+            self.editor.doPaste(result, internal=True, extended=False)
+        except AttributeError as ex:
+            show_warning(f"{NEW_EDITOR_PASTE_UNSUPPORTED}\n\nDetails: {ex}")
+
     def __call__(self, *args, **kwargs) -> None:
         if sel_text := self.get_selected_text():
-            if (result := self.action(sel_text)) is not None and self.editor is not None:
-                self.editor.doPaste(result, internal=True, extended=False)
+            self._try_paste_text(sel_text)
         else:
-            tooltip("No text selected.")
+            tooltip("No text selected.", parent=self._parent_window())
 
 
 class GenerateFurigana(ContextMenuAction):
     key = "generate_furigana"
     label = "Furigana for selection"
-    action = staticmethod(generate_furigana)
+
+    def action(self, text: str) -> str:
+        """Generate furigana for the source text using a temporary db connection."""
+        with Sqlite3Buddy(self._accent_db_path) as db:
+            return self._fgen.with_new_buddy(db).generate_furigana(text)
 
 
 class ToKatakana(ContextMenuAction):
@@ -132,7 +164,8 @@ class BrowserSearch(ContextMenuAction):
         Paste selected text into the Browser's search bar and perform search.
         """
         if not search_text:
-            return tooltip("Empty selection.", parent=self._parent_window())
+            tooltip("Empty selection.", parent=self._parent_window())
+            return
         browser = aqt.dialogs.open("Browser", aqt.mw)  # browser requires mw (AnkiQt) to be passed as parent
         browser.activateWindow()
         browser.search_for(search_text)
@@ -141,29 +174,30 @@ class BrowserSearch(ContextMenuAction):
 class RemoveSpaces(ContextMenuAction):
     key = "remove_spaces"
     label = "Remove all spaces"
-    _re_space = re.compile(r"\s+", flags=re.MULTILINE | re.IGNORECASE)
 
     def action(self, text: str) -> str:
         """
         Remove all spaces from the text.
         """
-        return re.sub(self._re_space, "", text)
+        return re.sub(RE_SPACES, "", text)
 
 
-def add_editor_context_menu_items(webview: EditorWebView, menu: QMenu) -> None:
-    for Action in ContextMenuAction.subclasses:
-        if Action.enabled():
-            action: QAction = menu.addAction(str(Action.label))
-            qconnect(action.triggered, Action(editor=webview.editor))
+class ContextMenuItems:
+    def __init__(self, cfg: JapaneseConfig, fgen: FuriganaGen) -> None:
+        self._cfg = cfg
+        self._fgen = fgen
+
+    def add_context_menu_items(self, webview: AnkiWebView, menu: QMenu) -> None:
+        """Add context menu actions, showing all editor actions when an editor is present."""
+        editor = getattr(webview, "editor", None)
+        for Action in ContextMenuAction.subclasses:
+            instance = Action(self._cfg, fgen=self._fgen, editor=editor, webview=webview)
+            if instance.is_enabled() and (editor or instance.shown_when_not_editing):
+                action: QAction = menu.addAction(str(instance.label))
+                qconnect(action.triggered, instance)
 
 
-def add_webview_context_menu_items(webview: AnkiWebView, menu: QMenu) -> None:
-    for Action in ContextMenuAction.subclasses:
-        if Action.shown_when_not_editing and Action.enabled():
-            action: QAction = menu.addAction(str(Action.label))
-            qconnect(action.triggered, Action(webview=webview))
-
-
-def init():
-    gui_hooks.editor_will_show_context_menu.append(add_editor_context_menu_items)
-    gui_hooks.webview_will_show_context_menu.append(add_webview_context_menu_items)
+def init() -> None:
+    menus = ContextMenuItems(cfg=get_global_config(), fgen=get_global_furigana_generator())
+    gui_hooks.editor_will_show_context_menu.append(menus.add_context_menu_items)
+    gui_hooks.webview_will_show_context_menu.append(menus.add_context_menu_items)

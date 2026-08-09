@@ -1,13 +1,26 @@
 # Copyright: Ajatt-Tools and contributors; https://github.com/Ajatt-Tools
 # License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
-from aqt import mw
-from aqt.qt import *
-from aqt.webview import AnkiWebView
+from collections.abc import Iterable
 
-from ..config_view import SvgPitchGraphOptionsConfigView
+from aqt.qt import *
+
+from ..ajt_common.utils import q_emit
+from ..config_view import JapaneseConfig, SvgGraphColorCodesConfigView
+from ..helpers.webview_utils import (
+    AJT_SVG_SETTINGS_CSS_FILE_NAME,
+)
+from ..pitch_accents.colors import SvgGraphClassName
 from ..pitch_accents.common import FormattedEntry
-from ..pitch_accents.svg_graphs import SvgPitchGraphMaker
-from .settings_form import SvgSettingsForm
+from ..pitch_accents.entry_to_svg import FormattedEntryToSvgAdapter
+from .settings_form import (
+    AllowedConfigValues,
+    ColorLineEdit,
+    MultiColumnSettingsForm,
+    SvgSettingsForm,
+    make_color_line_edits,
+)
+from .webview import SVGPreviewWebView, get_svg_preview_webview
+from .widgets_to_config_dict import change_event
 
 SHOW_ENTRIES = (
     FormattedEntry(
@@ -28,87 +41,117 @@ SHOW_ENTRIES = (
         "<high_drop><devoiced>シ</devoiced>ュ</high_drop><low>クジョ</low>",
         "1",
     ),
+    FormattedEntry(
+        "弟",
+        "オトート",
+        "<low_rise>オ</low_rise><high_drop>トート</high_drop>",
+        "4",
+    ),
 )
-
-STYLE = """
-<style>
-*,
-*::before,
-*::after {
-    box-sizing: border-box;
-    padding: 0;
-    margin: 0;
-}
-body {
-    display: flex;
-    flex-flow: row wrap;
-    gap: 3px;
-    padding: 3px;
-    margin: 0;
-    align-content: flex-start;
-    border: 1px dotted gray;
-}
-svg {
-    display: block;
-    border: 1px dotted gray;
-    max-width: 100%;
-}
-:root[class~="night-mode"] [fill="black"] {
-    fill: white;
-}
-:root[class~="night-mode"] [stroke="black"] {
-    stroke: white;
-}
-:not(:root[class~="night-mode"]) body {
-    background-color: white;
-}
-</style>
-"""
+DEBOUNCE_UPDATE_VIEW_MS = 200
+# Vertical body chrome: top+bottom padding (3*2) plus top+bottom border (1*2).
+SVG_SETTINGS_BODY_VERTICAL_PADDING = 8
 
 
-class NoAnkiWebView(QWebEngineView):
-    def stdHtml(self, body: str, head: str) -> None:
-        return self.setHtml(f"""
-        <html>
-        <head>{head}</head>
-        <body>{body}</body>
-        </html>
-        """)
+class SvgPitchColorCodesSettingsForm(MultiColumnSettingsForm):
+    """Mirrors logic of PitchColorCodesSettingsForm for SVG graphs."""
+
+    _columns: int = 3
+    _title: str = "SVG Pitch Colors"
+    _config: SvgGraphColorCodesConfigView
+
+    opts_changed = pyqtSignal()
+
+    def _make_color_line_edits(self) -> Iterable[ColorLineEdit]:
+        """Yield color picker widgets for every SVG graph class."""
+        assert self._config, "config must be set"
+        return make_color_line_edits(SvgGraphClassName, self._config.lookup_color)
+
+    def _add_widgets(self) -> None:
+        """Create color picker widgets and connect change signals."""
+        super()._add_widgets()
+        self._widgets.__dict__.update(self._make_color_line_edits())
+        self._connect_widgets()
+
+    def _connect_widgets(self) -> None:
+        """Forward color picker changes through opts_changed."""
+        for widget in self._widgets.__dict__.values():
+            qconnect(change_event(widget), lambda: q_emit(self.opts_changed))
 
 
 class SvgSettingsWidget(QWidget):
-    _web_view: Union[AnkiWebView, NoAnkiWebView]
+    """Widget that edits SVG graph settings and renders a live preview."""
 
-    def __init__(self, svg_config: SvgPitchGraphOptionsConfigView) -> None:
+    _web_view: SVGPreviewWebView
+    _update_view_timer: QTimer
+
+    def __init__(self, cfg: JapaneseConfig, svg_maker: FormattedEntryToSvgAdapter | None = None) -> None:
+        """Initialize settings forms, preview web view, and debounced updates."""
         super().__init__()
-        self._svg_config = svg_config
-        self._form = SvgSettingsForm(self._svg_config)
-        self._web_view = AnkiWebView() if mw else NoAnkiWebView()
-        self._maker = SvgPitchGraphMaker(options=self._svg_config)
-        self.initUI()
+        self._cfg_clone = cfg.clone()
+        self._form = SvgSettingsForm(self._cfg_clone.svg_graphs)
+        self._web_view = get_svg_preview_webview(
+            self,
+            action_name="Preview SVG graphs",
+            css_file_names=(AJT_SVG_SETTINGS_CSS_FILE_NAME,),
+        )
+        self._svg_maker = svg_maker or FormattedEntryToSvgAdapter(self._cfg_clone)
+        self._color_settings = SvgPitchColorCodesSettingsForm(self._cfg_clone.svg_graph_colors)
+        self._init_update_view_timer()
+        self._init_ui()
         self.update_view()
-        qconnect(self._form.opts_changed, self.update_view)
+        self._connect_signals()
 
-    def initUI(self):
-        layout = QHBoxLayout()
-        layout.addWidget(self._form)
-        layout.addWidget(self._web_view)
-        layout.setStretch(0, 2)
-        layout.setStretch(1, 1)
+    def _connect_signals(self) -> None:
+        """Connect settings changes to debounced preview updates."""
+        qconnect(self._form.opts_changed, self._schedule_update_view)
+        qconnect(self._color_settings.opts_changed, self._schedule_update_view)
+
+    def _init_update_view_timer(self) -> None:
+        """Create the single-shot timer used to debounce preview updates."""
+        self._update_view_timer = QTimer(self)
+        self._update_view_timer.setSingleShot(True)
+        self._update_view_timer.setInterval(DEBOUNCE_UPDATE_VIEW_MS)
+        qconnect(self._update_view_timer.timeout, self.update_view)
+
+    def _schedule_update_view(self) -> None:
+        """Schedule a debounced preview update."""
+        self._update_view_timer.start()
+
+    def _init_ui(self) -> None:
+        """Arrange the preview, graph settings, and color settings widgets."""
+        layout = QVBoxLayout()
+        # row: int, column: int, rowSpan: int, columnSpan: int
+        layout.addWidget(self._web_view, stretch=1)
+        layout.addWidget(self._form, stretch=0)
+        layout.addWidget(self._color_settings, stretch=0)
+        self._web_view.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.MinimumExpanding)
+        self._web_view.setMinimumHeight(self._preview_minimum_height())
         self.setLayout(layout)
 
     def update_view(self) -> None:
-        self._svg_config.update(self._form.as_dict())
-        self._web_view.stdHtml(
-            head=f"""
-            <meta name="viewport" content="width=device-width, initial-scale=1.0">
-            {STYLE}
-            """,
-            body=self._make_svgs(),
+        """Apply form values to the preview config and redraw the SVG preview."""
+        # Update the cloned config so preview graphs reflect unsaved settings without mutating the live config.
+        self._cfg_clone.svg_graphs.update(self._form.as_dict())
+        self._cfg_clone.svg_graph_colors.update(self._color_settings.as_dict())
+        self._web_view.set_formatted_html(
+            formatted_html=self._make_svgs(),
+            color_mode=self._cfg_clone.svg_graphs.color_mode,
         )
+        self._web_view.setMinimumHeight(self._preview_minimum_height())
+
+    def _preview_minimum_height(self) -> int:
+        """Return the minimum height needed for the current preview graph size."""
+        return self._cfg_clone.svg_graphs.graph_visible_height + SVG_SETTINGS_BODY_VERTICAL_PADDING
 
     def _make_svgs(self) -> str:
-        return "".join(self._maker.make_graph(entry) for entry in SHOW_ENTRIES)
+        """Render preview SVGs for the sample entries."""
+        return "".join(self._svg_maker.make_graph(entry) for entry in SHOW_ENTRIES)
 
-    def as_dict(self) -> dict[str, Union[bool, str, int]]:
+    def svg_colors_as_dict(self) -> dict[str, AllowedConfigValues]:
+        """Return current SVG color settings as a config dictionary."""
+        return self._color_settings.as_dict()
+
+    def svg_settings_as_dict(self) -> dict[str, AllowedConfigValues]:
+        """Return current SVG graph settings as a config dictionary."""
         return self._form.as_dict()

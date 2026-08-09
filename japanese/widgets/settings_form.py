@@ -1,13 +1,14 @@
 # Copyright: Ajatt-Tools and contributors; https://github.com/Ajatt-Tools
 # License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
-
-from collections.abc import Iterable
+import enum
+import typing
+from collections.abc import Callable, Iterable
 from types import SimpleNamespace
-from typing import Optional
+from typing import TypeVar
 
 from aqt.qt import *
 
-from ..ajt_common.addon_config import ConfigSubViewBase
+from ..ajt_common.addon_config import ConfigSubViewBase, NumericValue
 from ..ajt_common.anki_field_selector import AnkiFieldSelector
 from ..ajt_common.color_picker import ColorEditPicker
 from ..ajt_common.enum_select_combo import EnumSelectCombo
@@ -28,6 +29,9 @@ from ..helpers.sakura_client import AddDefBehavior, DictName, SearchType
 from ..pitch_accents.basic_types import PitchType
 from ..pitch_accents.styles import HTMLPitchPatternStyle
 from .addon_opts import (
+    AJTPlainTextEdit,
+    AllowedRange,
+    AllowedRangeDouble,
     NarrowLineEdit,
     NarrowSpinBox,
     PxDoubleNarrowSpinBox,
@@ -35,14 +39,16 @@ from .addon_opts import (
     StrokeDisarrayLineEdit,
     WordsEdit,
 )
-from .widgets_to_config_dict import as_config_dict
+from .widgets_to_config_dict import as_config_dict, change_event
+
+AllowedConfigValues = bool | str | int | float
 
 
 class SettingsForm(QWidget):
-    _config: Optional[ConfigSubViewBase] = None
-    _title: Optional[str] = None
+    _config: ConfigSubViewBase | None = None
+    _title: str | None = None
 
-    def __init__(self, config: Optional[ConfigSubViewBase] = None, title: Optional[str] = None):
+    def __init__(self, config: ConfigSubViewBase | None = None, title: str | None = None) -> None:
         super().__init__()
         self._title = title or self._title
         self._config = config or self._config
@@ -68,7 +74,8 @@ class SettingsForm(QWidget):
         """Subclasses add new tooltips here."""
         pass
 
-    def as_dict(self) -> dict[str, Union[bool, str, int]]:
+    def as_dict(self) -> dict[str, AllowedConfigValues]:
+        """Return current widget values as a config dictionary."""
         return as_config_dict(self._widgets.__dict__)
 
     def _create_checkboxes(self) -> Iterable[tuple[str, QCheckBox]]:
@@ -172,7 +179,7 @@ class ContextMenuSettingsForm(MultiColumnSettingsForm):
     _config: ContextMenuConfigView
     _title: str = "Context menu"
 
-    def _add_tooltips(self):
+    def _add_tooltips(self) -> None:
         super()._add_tooltips()
         for action in self._widgets.__dict__.values():
             action.setToolTip("Show this action in the context menu.")
@@ -225,16 +232,31 @@ class PitchSettingsForm(MultiColumnSettingsForm):
         )
 
 
+EnumT = TypeVar("EnumT", bound=enum.Enum)
+
+
+class ColorLineEdit(typing.NamedTuple):
+    """A color picker widget keyed by its config option name."""
+
+    name: str
+    picker: ColorEditPicker
+
+
+def make_color_line_edits(enum_type: type[EnumT], lookup_color: Callable[[EnumT], str]) -> Iterable[ColorLineEdit]:
+    """Yield a color picker for every enum member, initialized with the looked-up color."""
+    for member in enum_type:
+        picker = ColorEditPicker()
+        picker.set_color(lookup_color(member))
+        yield ColorLineEdit(name=member.name, picker=picker)
+
+
 class PitchColorCodesSettingsForm(SettingsForm):
     _title: str = "Pitch Colors"
     _config: PitchColorCodesConfigView
 
-    def _make_color_line_edits(self) -> Iterable[tuple[str, ColorEditPicker]]:
-        assert self._config
-        for pitch_type in PitchType:
-            picker = ColorEditPicker()
-            picker.setText(self._config.lookup_color(pitch_type))
-            yield pitch_type.name, picker
+    def _make_color_line_edits(self) -> Iterable[ColorLineEdit]:
+        assert self._config, "config must be set"
+        return make_color_line_edits(PitchType, self._config.lookup_color)
 
     def _add_widgets(self) -> None:
         super()._add_widgets()
@@ -275,6 +297,9 @@ class FuriganaSettingsForm(MultiColumnSettingsForm):
 
     def _add_tooltips(self) -> None:
         super()._add_tooltips()
+        self._widgets.hiragana_in_popups.setToolTip(
+            'Use hiragana to print text inside popups.\nOnly applies when "Color code pitch" is enabled.'
+        )
         self._widgets.color_code_kifuku.setToolTip(
             "Non-heiban verbs and i-adjectives are sometimes referred to as Kifuku.\n"
             "This setting allows painting them with a unique color."
@@ -365,23 +390,26 @@ class ForvoSettingsForm(SettingsForm):
         self._widgets.preferred_countries.setToolTip("A comma-separated list of countries that will be sorted higher.")
 
 
-SvgOptValueType = type[Union[int, float]]
-SvgOptSpinbox = Union[PxNarrowSpinBox, PxDoubleNarrowSpinBox]
+SvgOptSpinbox = PxNarrowSpinBox | PxDoubleNarrowSpinBox
+
+
+def make_px_spin_box(initial_value: NumericValue) -> SvgOptSpinbox:
+    match initial_value.default:
+        case int():
+            return PxNarrowSpinBox(int(initial_value.value), allowed_range=AllowedRange(0, 999))
+        case float():
+            return PxDoubleNarrowSpinBox(float(initial_value.value), allowed_range=AllowedRangeDouble(0, 999))
+    raise ValueError(f"can't handle value type: {type(initial_value).__name__}")
 
 
 class SvgSettingsForm(MultiColumnSettingsForm):
-    _columns: int = 2
+    _columns: int = 3
     _title: str = "SVG settings"
     _config: SvgPitchGraphOptionsConfigView
-    _value_type_to_widget_type: dict[SvgOptValueType, type[SvgOptSpinbox]] = {
-        int: PxNarrowSpinBox,
-        float: PxDoubleNarrowSpinBox,
-    }
     opts_changed = pyqtSignal()
 
     def _create_spinboxes(self) -> Iterable[tuple[str, SvgOptSpinbox]]:
-        assert self._config
-        spinbox: SvgOptSpinbox
+        assert self._config, "Config must be set."
         # skipped options have different defaults and will be handled separately
         skip_keys = (
             "text_dx",
@@ -391,56 +419,77 @@ class SvgSettingsForm(MultiColumnSettingsForm):
             "devoiced_rectangle_padding",
             "letter_spacing",
         )
-        for key, value in self._config.items():
-            if key in skip_keys:
+        for item in self._config.numerics():
+            if item.cfg_key in skip_keys:
                 continue
-            try:
-                spinbox = self._value_type_to_widget_type[type(value)](
-                    initial_value=value,
-                    allowed_range=(0, 999),
-                )
-                yield key, spinbox
-            except KeyError:
-                pass
+            yield item.cfg_key, make_px_spin_box(initial_value=item)
 
     def _add_widgets(self) -> None:
         super()._add_widgets()
 
+        # Reading format and color mode selectors.
+        self._widgets.reading_format = EnumSelectCombo(initial_value=self._config.reading_format)
+        self._widgets.color_mode = EnumSelectCombo(initial_value=self._config.color_mode)
+        self._widgets.graph_font_name = AJTPlainTextEdit(initial_value=self._config.graph_font_name)
+
         # dy/dx are allowed to be negative.
-        self._widgets.text_dx = PxNarrowSpinBox(initial_value=self._config.text_dx, allowed_range=(-999, 999))
-        self._widgets.letter_spacing = PxDoubleNarrowSpinBox(
-            initial_value=self._config.letter_spacing, allowed_range=(-999, 999)
+        self._widgets.text_dx = PxNarrowSpinBox(
+            initial_value=self._config.text_dx, allowed_range=AllowedRange(-999, 999)
         )
-        self._widgets.tspan_dx = PxNarrowSpinBox(initial_value=self._config.tspan_dx, allowed_range=(-999, 999))
+        self._widgets.letter_spacing = PxDoubleNarrowSpinBox(
+            initial_value=self._config.letter_spacing, allowed_range=AllowedRangeDouble(-999, 999)
+        )
+        self._widgets.tspan_dx = PxNarrowSpinBox(
+            initial_value=self._config.tspan_dx, allowed_range=AllowedRange(-999, 999)
+        )
 
         # x step can't be 0 because it will cause division by zero.
-        self._widgets.x_step = PxNarrowSpinBox(initial_value=self._config.x_step, allowed_range=(1, 999))
+        self._widgets.x_step = PxNarrowSpinBox(initial_value=self._config.x_step, allowed_range=AllowedRange(1, 999))
 
         self._widgets.__dict__.update(self._create_spinboxes())
         self._widgets.devoiced_circle_dy = PxNarrowSpinBox(
-            initial_value=self._config.devoiced_circle_dy, allowed_range=(-999, 999)
+            initial_value=self._config.devoiced_circle_dy, allowed_range=AllowedRange(-999, 999)
         )
         self._widgets.devoiced_rectangle_padding = PxDoubleNarrowSpinBox(
-            initial_value=self._config.devoiced_rectangle_padding, allowed_range=(-999, 999)
+            initial_value=self._config.devoiced_rectangle_padding, allowed_range=AllowedRangeDouble(-999, 999)
         )
         self._widgets.devoiced_stroke_dasharray = StrokeDisarrayLineEdit(self._config.devoiced_stroke_dasharray)
+        self._widgets.stroke_dasharray = StrokeDisarrayLineEdit(self._config.stroke_dasharray)
         self._connect_widgets()
 
     def _connect_widgets(self) -> None:
+        """Forward supported widget changes through the opts_changed signal."""
         for widget in self._widgets.__dict__.values():
-            if isinstance(widget, QCheckBox):
-                # checkStateChanged in pyqt 6.7+
-                qconnect(widget.stateChanged, lambda: q_emit(self.opts_changed))
-            elif isinstance(widget, QAbstractSpinBox):
-                qconnect(widget.valueChanged, lambda: q_emit(self.opts_changed))
-            elif isinstance(widget, QLineEdit):
-                qconnect(widget.textChanged, lambda: q_emit(self.opts_changed))
-            else:
-                raise ValueError(f"Unhandled widget type: {type(widget)}")
+            qconnect(change_event(widget), lambda: q_emit(self.opts_changed))
 
     def _add_tooltips(self) -> None:
         super()._add_tooltips()
+        self._widgets.include_text.setToolTip("Show kana labels below the pitch contour circles.")
+        self._widgets.color_mode.setToolTip(
+            "How SVG graph colors are applied: black and white, CSS rules, or inline SVG attributes."
+        )
+        self._widgets.reading_format.setToolTip("Reading format for kana labels: hiragana or katakana.")
+        self._widgets.graph_font_name.setToolTip("CSS font-family value used to render kana labels in SVG graphs.")
+        self._widgets.size_unit.setToolTip("Base unit (in pixels) for graph sizing.")
+        self._widgets.x_step.setToolTip("Horizontal spacing between mora circles in pixels.")
+        self._widgets.graph_height.setToolTip("Vertical distance between high and low pitch positions.")
+        self._widgets.graph_visible_height.setToolTip("Visible height of the SVG in pixels.")
+        self._widgets.stroke_width.setToolTip("Width of the pitch contour lines.")
+        self._widgets.circle_radius.setToolTip("Radius of the mora circles.")
+        self._widgets.font_size.setToolTip("Font size of the kana labels in pixels.")
+        self._widgets.letter_spacing.setToolTip("Letter spacing between characters in kana labels.")
+        self._widgets.text_dx.setToolTip("Horizontal offset for kana text labels.")
+        self._widgets.tspan_dx.setToolTip("Horizontal offset for nasal dakuten tspans.")
+        self._widgets.devoiced_circle_width.setToolTip("Stroke width of the devoiced circle outline.")
+        self._widgets.devoiced_circle_radius.setToolTip("Radius of the circle drawn around devoiced mora.")
+        self._widgets.devoiced_circle_dy.setToolTip("Vertical offset for the devoiced circle position.")
+        self._widgets.devoiced_rectangle_padding.setToolTip(
+            "Padding inside the devoiced rectangle for multi-character mora."
+        )
         self._widgets.graph_horizontal_padding.setToolTip("Padding to the left and right of the image.")
         self._widgets.devoiced_stroke_dasharray.setToolTip(
             "Pattern of dashes and gaps used to paint\nthe outline of the devoiced circle."
+        )
+        self._widgets.stroke_dasharray.setToolTip(
+            "Pattern of dashes and gaps used to paint\ntape connector lines between words."
         )

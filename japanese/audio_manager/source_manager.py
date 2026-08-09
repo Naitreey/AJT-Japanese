@@ -5,8 +5,9 @@ import io
 import json
 import os
 import re
+import typing
 import zipfile
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 
 from ..config_view import JapaneseConfig
 from ..database.audio_buddy import BoundFile
@@ -19,11 +20,13 @@ from ..pitch_accents.consts import NO_ACCENT
 from .audio_source import AudioSource
 from .basic_types import (
     AudioManagerException,
+    AudioStats,
     FileUrlData,
     NameUrl,
     NameUrlSet,
     TotalAudioStats,
 )
+from .download_results import ReservedFile, reserve_files
 
 RE_FILENAME_PROHIBITED = re.compile(r'[\\\n\t\r#%&\[\]{}<>^*?/$!\'":@+`|=]+', flags=re.MULTILINE | re.IGNORECASE)
 RE_UNDER = re.compile(r"_+", flags=re.MULTILINE | re.IGNORECASE)
@@ -46,7 +49,8 @@ def normalize_filename(text: str, suffix_size: int = 4) -> str:
     text = re.sub(RE_FILENAME_PROHIBITED, "_", text)
     text = re.sub(RE_UNDER, "_", text).strip("_")
     text = cut_to_anki_size(text, max_len_bytes=MAX_LEN_BYTES - suffix_size)
-    return text.strip()
+    # Anki will force the name to be lowercase, so convert it in advance.
+    return text.strip().lower()
 
 
 def norm_pitch_numbers(s: str) -> str:
@@ -65,7 +69,7 @@ class InitResult:
     did_run: bool = True
 
     @classmethod
-    def did_not_run(cls):
+    def did_not_run(cls) -> "InitResult":
         # indicates that the init operation didn't start (it wasn't necessary)
         return cls([], [], did_run=False)
 
@@ -79,6 +83,33 @@ def read_zip(zip_in: zipfile.ZipFile, audio_source: AudioSource) -> bytes:
             f"{ex.__class__.__name__}: json data isn't found in zip file {audio_source.url}",
             exception=ex,
         )
+
+
+def only_existing_stats(stats_list: Iterable[AudioStats | None]) -> Sequence[AudioStats]:
+    return tuple(filter(bool, stats_list))
+
+
+class ReserveAndFormatResult(typing.NamedTuple):
+    anki_field_text: str
+    reserved_files: Sequence[ReservedFile]
+
+
+def make_desired_filename(file: BoundFile, file_info: FileInfo) -> str:
+    components: list[str] = [file.headword]
+
+    # Append either pitch pattern or kana reading, preferring pitch pattern.
+    reading = file_info["pitch_pattern"] or file_info["kana_reading"]
+    if reading:
+        components.append(to_katakana(reading))
+
+    # If pitch number is present, append it after reading.
+    pitch_number = file_info["pitch_number"]
+    if pitch_number != NO_ACCENT and pitch_number:
+        components.append(norm_pitch_numbers(pitch_number))
+
+    components.append(file.source_name)
+    # Anki will force the name to be lowercase, so convert it in advance.
+    return f"{normalize_filename('_'.join(components))}{file.ext()}".lower()
 
 
 class AudioSourceManager:
@@ -95,6 +126,21 @@ class AudioSourceManager:
         self._config = config
         self._http_client = http_client
         self._db = db
+
+    def get_source_names(self) -> Sequence[str]:
+        return self._db.source_names()
+
+    def _format_audio_tags_reserved(self, reserved: Sequence[ReservedFile]) -> str:
+        """Create [sound:filename.ext] tags using the actual (reserved) filenames."""
+        return self._config.audio_settings.tag_separator.join(f"[sound:{r.actual_filename}]" for r in reserved)
+
+    def reserve_and_format_tags(self, hits: Sequence[FileUrlData]) -> ReserveAndFormatResult:
+        """Reserve filenames and format audio tags in one call.
+
+        Returns ([sound:...] tags, reserved files) for use by callers that need both.
+        """
+        reserved = reserve_files(hits)
+        return ReserveAndFormatResult(self._format_audio_tags_reserved(reserved), reserved)
 
     def iter_enabled_audio_sources(self) -> Iterable[AudioSource]:
         """
@@ -118,11 +164,10 @@ class AudioSourceManager:
         return TotalAudioStats(
             unique_files=self.distinct_file_count(),
             unique_headwords=self.distinct_headword_count(),
-            sources=[
-                stats
+            sources=only_existing_stats(
+                self._db.get_stats_by_name(NameUrl(source.name, source.url))
                 for source in self._config.iter_audio_sources()
-                if (stats := self._db.get_stats_by_name(NameUrl(source.name, source.url)))
-            ],
+            ),
         )
 
     def search_word(self, word: str) -> Iterable[FileUrlData]:
@@ -145,28 +190,11 @@ class AudioSourceManager:
         source.update_original_url()
 
     def _resolve_file(self, source: AudioSource, file: BoundFile) -> FileUrlData:
-        components: list[str] = []
+        assert source.name == file.source_name, f"file should belong to this source: {source.name}"
         file_info: FileInfo = self._db.get_file_info(source.name, file.file_name)
-
-        # Append either pitch pattern or kana reading, preferring pitch pattern.
-        if file_info["pitch_pattern"]:
-            components.append(to_katakana(file_info["pitch_pattern"]))
-        elif file_info["kana_reading"]:
-            components.append(to_katakana(file_info["kana_reading"]))
-
-        # If pitch number is present, append it after reading.
-        if file_info["pitch_number"] and file_info["pitch_number"] != NO_ACCENT:
-            components.append(norm_pitch_numbers(file_info["pitch_number"]))
-
-        desired_filename = "_".join((
-            file.headword,
-            *components,
-            source.name,
-        ))
-        desired_filename = f"{normalize_filename(desired_filename)}{file.ext()}"
         return FileUrlData(
             url=source.join_media_path(source.media_dir, file.file_name),
-            desired_filename=desired_filename,
+            desired_filename=make_desired_filename(file, file_info),
             word=file.headword,
             source_name=source.name,
             reading=(file_info["kana_reading"] or ""),

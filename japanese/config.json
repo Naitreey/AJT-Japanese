@@ -2,7 +2,6 @@
   "cache_lookups": 8192,
   "last_file_save_location": "",
   "show_welcome_guide": true,
-  "insert_scripts_into_templates": true,
   "profiles": [
     {
       "name": "Add furigana for sentence",
@@ -70,7 +69,8 @@
     "mecab_only": "母,先生,弟,空,猫,お前,女性,体,男,首,女,彼,顔,お,木,頭,僕,行く,私,放る",
     "maximum_results": 3,
     "maximum_pitch_accents": 3,
-    "color_code_kifuku": false
+    "color_code_kifuku": false,
+    "hiragana_in_popups": false
   },
   "pitch_color_codes": {
     "heiban": "#3366CC",
@@ -79,6 +79,30 @@
     "odaka": "green",
     "kifuku": "purple",
     "unknown": "#5f5f5f"
+  },
+  "svg_graph_colors": {
+    "heiban": "#005ce6",
+    "atamadaka": "#e60000",
+    "nakadaka": "#ff6207",
+    "odaka": "#00802b",
+    "kifuku": "#ac00e6",
+    "unknown": "#5f5f5f",
+    "particle": "gray",
+    "setsubigo": "gray",
+    "connector": "gray",
+    "black": "#4f4b4b",
+    "white": "#eeeeee",
+    "nasal": "red",
+    "keihan_heiban": "#3bb2ed",
+    "keihan_low_heiban": "#096999",
+    "keihan_atamadaka": "#f76d94",
+    "keihan_nakadaka": "#a89c0f",
+    "keihan_low_nakadaka": "#876333",
+    "keihan_odaka": "#658065",
+    "keihan_low_odaka": "#658065",
+    "keihan_kifuku": "#c65cf0",
+    "keihan_particle": "gray",
+    "keihan_setsubigo": "gray"
   },
   "context_menu": {
     "generate_furigana": true,
@@ -192,6 +216,8 @@
   },
   "svg_graphs": {
     "include_text": true,
+    "reading_format": "katakana",
+    "color_mode": "svg_attributes",
     "graph_horizontal_padding": 6,
     "size_unit": 25,
     "x_step": 50,
@@ -207,7 +233,15 @@
     "devoiced_circle_radius": 17.0,
     "devoiced_circle_dy": 3,
     "devoiced_rectangle_padding": 2.0,
-    "devoiced_stroke_dasharray": "2 3"
+    "devoiced_stroke_dasharray": "2 3",
+    "stroke_dasharray": "4",
+    "graph_font_name": "Noto Sans CJK JP, Noto Sans, IPAexGothic, IPAPGothic, IPAGothic, Yu Gothic, Sans"
+  },
+  "pitch_artist": {
+    "last_inserted_text": "きょう;1 は | てんき;1 が いい;1 です",
+    "last_save_location": "graph.svg",
+    "separator_sentences": "<br>",
+    "separator_expression_graphs": "\n\n"
   },
   "kanjigrid": {}
 }

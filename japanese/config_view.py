@@ -3,6 +3,7 @@
 
 import enum
 import functools
+import pathlib
 import re
 from collections.abc import Iterable, MutableSequence, Sequence
 from typing import NamedTuple, final
@@ -12,11 +13,18 @@ from aqt import mw
 from .ajt_common.addon_config import AddonConfigManager, ConfigSubViewBase
 from .audio_manager.abstract import AudioSettingsConfigViewABC
 from .audio_manager.basic_types import AudioSourceConfig, AudioSourceConfigDict
+from .helpers.misc import compact_seq
 from .helpers.profiles import Profile
-from .helpers.sakura_client import AddDefBehavior, DictName, SearchType
+from .helpers.sakura_client import (
+    AddDefBehavior,
+    DictName,
+    SakuraParisConfig,
+    SearchType,
+)
 from .helpers.tokens import RE_FLAGS
 from .mecab_controller.kana_conv import to_katakana
 from .pitch_accents.basic_types import PitchType
+from .pitch_accents.colors import SvgGraphClassName, SvgGraphColorMode
 from .pitch_accents.styles import HTMLPitchPatternStyle
 
 RE_CFG_WORD_SEP = re.compile(r"[\n;、, ]+", flags=RE_FLAGS)
@@ -25,7 +33,7 @@ RE_CFG_WORD_SEP = re.compile(r"[\n;、, ]+", flags=RE_FLAGS)
 @functools.lru_cache(maxsize=50)
 def split_cfg_words(config_value: str) -> Sequence[str]:
     """Splits string by comma. Cache identical values."""
-    return tuple(dict.fromkeys(re.split(RE_CFG_WORD_SEP, config_value)))
+    return compact_seq(re.split(RE_CFG_WORD_SEP, config_value))
 
 
 @functools.lru_cache(maxsize=50)
@@ -87,6 +95,10 @@ class FuriganaConfigView(PitchAndFuriganaCommon):
     @property
     def color_code_kifuku(self) -> bool:
         return bool(self["color_code_kifuku"])
+
+    @property
+    def hiragana_in_popups(self) -> bool:
+        return bool(self["hiragana_in_popups"])
 
 
 @enum.unique
@@ -158,7 +170,7 @@ class ToolbarButtonConfig(NamedTuple):
 class ToolbarConfigView(ConfigSubViewBase):
     _view_key: str = "toolbar"
 
-    def __getitem__(self, item) -> ToolbarButtonConfig:
+    def __getitem__(self, item: str) -> ToolbarButtonConfig:
         try:
             return ToolbarButtonConfig(**super().__getitem__(item))
         except TypeError:
@@ -323,14 +335,45 @@ class DefinitionsConfigView(ConfigSubViewBase):
     def behavior(self) -> AddDefBehavior:
         return AddDefBehavior[self["behavior"]]
 
+    def as_sakura_config(self) -> SakuraParisConfig:
+        """Copy config values into an immutable NamedTuple for SakuraParisClient."""
+        return SakuraParisConfig(
+            timeout=self.timeout,
+            remove_marks=self.remove_marks,
+            dict_name=self.dict_name,
+            search_type=self.search_type,
+            source=self.source,
+            destination=self.destination,
+            behavior=self.behavior,
+        )
+
+
+class SvgGraphReadingFormat(enum.Enum):
+    hiragana = enum.auto()
+    katakana = enum.auto()
+
 
 @final
 class SvgPitchGraphOptionsConfigView(ConfigSubViewBase):
     _view_key: str = "svg_graphs"
 
     @property
+    def reading_format(self) -> SvgGraphReadingFormat:
+        try:
+            return SvgGraphReadingFormat[self["reading_format"]]
+        except KeyError:
+            return SvgGraphReadingFormat.katakana
+
+    @property
     def include_text(self) -> bool:
         return self["include_text"] is True
+
+    @property
+    def color_mode(self) -> SvgGraphColorMode:
+        try:
+            return SvgGraphColorMode[self["color_mode"]]
+        except KeyError:
+            return SvgGraphColorMode.svg_attributes
 
     @property
     def graph_horizontal_padding(self) -> int:
@@ -354,11 +397,11 @@ class SvgPitchGraphOptionsConfigView(ConfigSubViewBase):
 
     @property
     def graph_height(self) -> int:
-        return self["graph_height"]
+        return int(self["graph_height"])
 
     @property
     def graph_visible_height(self) -> int:
-        return self["graph_visible_height"]
+        return int(self["graph_visible_height"])
 
     @property
     def stroke_width(self) -> float:
@@ -370,7 +413,7 @@ class SvgPitchGraphOptionsConfigView(ConfigSubViewBase):
 
     @property
     def font_size(self) -> float:
-        return self["font_size"]
+        return float(self["font_size"])
 
     @property
     def letter_spacing(self) -> float:
@@ -396,7 +439,48 @@ class SvgPitchGraphOptionsConfigView(ConfigSubViewBase):
     def devoiced_stroke_dasharray(self) -> str:
         return self["devoiced_stroke_dasharray"]
 
-    graph_font: str = "Noto Sans, Noto Sans CJK JP, IPAexGothic, IPAPGothic, IPAGothic, Yu Gothic, Sans, Sans-Serif"
+    @property
+    def stroke_dasharray(self) -> str:
+        # Dash pattern for tape connector lines (dotted lines between welded words).
+        # Separate from devoiced_stroke_dasharray which controls devoiced mora circles.
+        return self["stroke_dasharray"]
+
+    @property
+    def graph_font_name(self) -> str:
+        return self["graph_font_name"]
+
+    @graph_font_name.setter
+    def graph_font_name(self, graph_font_name: str) -> None:
+        self["graph_font_name"] = graph_font_name
+
+
+@final
+class PitchArtistOptionsConfigView(ConfigSubViewBase):
+    _view_key: str = "pitch_artist"
+
+    @property
+    def separator_sentences(self) -> str:
+        return self["separator_sentences"]
+
+    @property
+    def separator_expression_graphs(self) -> str:
+        return self["separator_expression_graphs"]
+
+    @property
+    def last_inserted_text(self) -> str:
+        return self["last_inserted_text"]
+
+    @last_inserted_text.setter
+    def last_inserted_text(self, last_inserted_text: str) -> None:
+        self["last_inserted_text"] = last_inserted_text
+
+    @property
+    def last_save_location(self) -> pathlib.Path:
+        return pathlib.Path(self["last_save_location"])
+
+    @last_save_location.setter
+    def last_save_location(self, last_save_location: pathlib.Path) -> None:
+        self["last_save_location"] = str(last_save_location)
 
 
 @final
@@ -424,17 +508,42 @@ class PitchColorCodesConfigView(ConfigSubViewBase):
         return self[PitchType.unknown]
 
 
+@final
+class SvgGraphColorCodesConfigView(ConfigSubViewBase):
+    """Config view for the user-configurable colors of SVG pitch graph roles."""
+
+    _view_key: str = "svg_graph_colors"
+
+    def lookup_color(self, class_name: SvgGraphClassName) -> str:
+        """
+        Same as __getitem__ but returns the black color if the class can't be looked up.
+        """
+        try:
+            return self[class_name]
+        except KeyError:
+            return self[SvgGraphClassName.black]
+
+    def __getitem__(self, class_name: SvgGraphClassName) -> str:
+        """
+        Input: SVG graph class name, e.g. "heiban"
+        Output: graph color defined by the user in the config file, e.g. "blue"
+        """
+        return super().__getitem__(class_name.name)
+
+
 class JapaneseConfig(AddonConfigManager):
-    def __init__(self, default: bool = False) -> None:
-        super().__init__(default)
+    def __init__(self, default: bool = False, *, allow_disk_writes: bool = True) -> None:
+        super().__init__(default, allow_disk_writes=allow_disk_writes)
         self._furigana = FuriganaConfigView(self)
         self._pitch_color_codes = PitchColorCodesConfigView(self)
+        self._svg_graph_color_codes = SvgGraphColorCodesConfigView(self)
         self._pitch = PitchConfigView(self)
         self._context_menu = ContextMenuConfigView(self)
         self._toolbar = ToolbarConfigView(self)
         self._audio_settings = AudioSettingsConfigView(self)
         self._forvo_settings = ForvoSettingsConfigView(self)
         self._svg_graphs = SvgPitchGraphOptionsConfigView(self)
+        self._pitch_artist = PitchArtistOptionsConfigView(self)
 
     def iter_profiles(self) -> Iterable[Profile]:
         for profile_dict in self["profiles"]:
@@ -449,6 +558,10 @@ class JapaneseConfig(AddonConfigManager):
         return self._audio_settings
 
     @property
+    def pitch_artist(self) -> PitchArtistOptionsConfigView:
+        return self._pitch_artist
+
+    @property
     def forvo(self) -> ForvoSettingsConfigView:
         return self._forvo_settings
 
@@ -461,16 +574,16 @@ class JapaneseConfig(AddonConfigManager):
         return int(self["cache_lookups"])
 
     @property
-    def insert_scripts_into_templates(self) -> bool:
-        return bool(self["insert_scripts_into_templates"])
-
-    @property
     def furigana(self) -> FuriganaConfigView:
         return self._furigana
 
     @property
     def pitch_color_codes(self) -> PitchColorCodesConfigView:
         return self._pitch_color_codes
+
+    @property
+    def svg_graph_colors(self) -> SvgGraphColorCodesConfigView:
+        return self._svg_graph_color_codes
 
     @property
     def pitch_accent(self) -> PitchConfigView:
@@ -504,5 +617,11 @@ class JapaneseConfig(AddonConfigManager):
                 print(f"removed deprecated config key: {key}")
 
 
+@functools.cache
+def get_global_config() -> JapaneseConfig:
+    assert mw, "anki must be running"
+    return JapaneseConfig()
+
+
 if mw:
-    config_view = JapaneseConfig()
+    config_view = get_global_config()

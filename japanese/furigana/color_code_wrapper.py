@@ -24,7 +24,7 @@ def should_skip_coloring(token: AccDbParsedToken) -> bool:
     return token.part_of_speech in SKIP_COLORING or not token.has_pitch()
 
 
-def guess_main_pitch_type(token: AccDbParsedToken) -> Union[PitchType, PitchUnknown]:
+def guess_main_pitch_type(token: AccDbParsedToken) -> PitchType | PitchUnknown:
     pitch_types = collections.Counter(accent.type for entry in token.headword_accents for accent in entry.pitches)
     if len(pitch_types) == 1:
         # return the most common pitch (the first).
@@ -74,7 +74,7 @@ class ColorCodeWrapper(io.StringIO):
             self._end_wrap()
         return super().getvalue()
 
-    def _get_main_pitch_color(self, token: AccDbParsedToken) -> Optional[str]:
+    def _get_main_pitch_color(self, token: AccDbParsedToken) -> str | None:
         """
         Determine pitch color based on available accents.
         If the word has many different accents (e.g. heiban and atamadaka),
@@ -99,9 +99,13 @@ class ColorCodeWrapper(io.StringIO):
     def _start_wrap(self) -> None:
         assert self._output_format != ColorCodePitchFormat(0)
         self.write(f'<span class="ajt__word_info"')
+        pitch = self._token.describe_pitches(
+            self._cfg.furigana.maximum_pitch_accents,
+            self._cfg.furigana.hiragana_in_popups,
+        )
         if ColorCodePitchFormat.attributes in self._output_format:
             self.write(f' part_of_speech="{self._token.part_of_speech.name}"')
-            self.write(f' pitch="{self._token.describe_pitches(self._cfg.furigana.maximum_pitch_accents)}"')
+            self.write(f' pitch="{pitch}"')
             self.write(f' headword="{self._token.headword}"')
         if html_color := self._get_main_pitch_color(self._token):
             self._write_inline_color(html_color)

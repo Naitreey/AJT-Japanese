@@ -3,7 +3,7 @@
 import os.path
 from collections.abc import Iterable
 from types import SimpleNamespace
-from typing import Optional, TypedDict, cast, final
+from typing import TypedDict, cast, final
 
 from aqt import mw
 from aqt.addons import AddonsDialog, ConfigEditor
@@ -31,7 +31,7 @@ from .audio_manager.basic_types import (
     TotalAudioStats,
 )
 from .audio_manager.source_manager import InitResult
-from .config_view import config_view as cfg
+from .config_view import JapaneseConfig, ToolbarButtonConfig, get_global_config
 from .helpers.consts import ADDON_NAME, THIS_ADDON_MODULE
 from .helpers.misc import split_list
 from .helpers.profiles import (
@@ -49,6 +49,7 @@ from .reading import acc_dict
 from .widgets.anki_style import fix_default_anki_style
 from .widgets.audio_sources import AudioSourcesTable, tooltip_cache_remove_complete
 from .widgets.audio_sources_stats import AudioStatsDialog
+from .widgets.common import GroupBoxWrapper
 from .widgets.enum_selector import FlagSelectCombo
 from .widgets.pitch_override_widget import PitchOverrideWidget
 from .widgets.settings_form import (
@@ -58,7 +59,6 @@ from .widgets.settings_form import (
     FuriganaSettingsForm,
     PitchColorCodesSettingsForm,
     PitchSettingsForm,
-    SettingsForm,
 )
 from .widgets.svg_settings import SvgSettingsWidget
 from .widgets.widgets_to_config_dict import as_config_dict
@@ -96,7 +96,7 @@ class ControlPanel(QHBoxLayout):
 
 
 class NoteTypeSelector(EditableSelector):
-    def repopulate(self, current_text: Optional[str]) -> None:
+    def repopulate(self, current_text: str | None) -> None:
         self.clear()
         self.addItems([n.name for n in mw.col.models.all_names_and_ids()])
         if current_text:
@@ -106,8 +106,9 @@ class NoteTypeSelector(EditableSelector):
 
 
 class ProfileList(QGroupBox):
-    def __init__(self, profile_class: type[Profile], *args) -> None:
-        super().__init__(*args)
+    def __init__(self, cfg: JapaneseConfig, profile_class: type[Profile], parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._cfg = cfg
         self.setTitle("Profiles")
         self.setCheckable(False)
         self._store_type = profile_class
@@ -118,7 +119,7 @@ class ProfileList(QGroupBox):
         self._setup_signals()
         adjust_to_contents(self._list_widget)
 
-    def current_item(self) -> Optional[QListWidgetItem]:
+    def current_item(self) -> QListWidgetItem | None:
         return self._list_widget.currentItem()
 
     def profiles(self) -> Iterable[Profile]:
@@ -134,7 +135,7 @@ class ProfileList(QGroupBox):
     def add_profile(self) -> None:
         self.add_and_select(self._store_type.new())
 
-    def remove_current(self) -> Optional[int]:
+    def remove_current(self) -> int | None:
         if (current := self.current_item()) and current.isSelected():
             self._list_widget.takeItem(row := self._list_widget.currentRow())
             return row
@@ -152,7 +153,7 @@ class ProfileList(QGroupBox):
 
     def populate(self) -> None:
         self._list_widget.clear()
-        for profile in cfg.iter_profiles():
+        for profile in self._cfg.iter_profiles():
             if isinstance(profile, self._store_type):
                 self.add_and_select(profile)
         self._list_widget.setCurrentRow(0)
@@ -169,7 +170,7 @@ class ProfileList(QGroupBox):
 class ProfileEditForm(QGroupBox):
     # e.g. ProfileFurigana => FuriganaProfileEditForm
     _subclasses_map: dict[type[Profile], type["ProfileEditForm"]] = {}
-    _last_used_profile: Optional[Profile]
+    _last_used_profile: Profile | None
 
     def __init_subclass__(cls, **kwargs) -> None:
         profile_class: type[Profile] = kwargs.pop("profile_class")  # suppresses ide warning
@@ -236,7 +237,7 @@ class ProfileEditForm(QGroupBox):
         self._form.overwrite_destination.setChecked(profile.overwrite_destination)
         self._repopulate_fields(profile)
 
-    def _as_dict(self) -> dict[str, Union[str, bool]]:
+    def _as_dict(self) -> dict[str, str | bool]:
         return self._last_used_profile.as_config_dict() | as_config_dict(self._form.__dict__)
 
     def _make_layout(self) -> QLayout:
@@ -245,7 +246,7 @@ class ProfileEditForm(QGroupBox):
             layout.addRow(ui_translate(key), widget)
         return layout
 
-    def _repopulate_fields(self, profile: Optional[Profile] = None) -> None:
+    def _repopulate_fields(self, profile: Profile | None = None) -> None:
         for key in ("source", "destination"):
             widget: QComboBox = self._form.__dict__[key]
             current_text = profile.as_config_dict()[key] if profile else widget.currentText()
@@ -307,9 +308,10 @@ class ProfileEdit(QWidget):
         cls._profile_class = kwargs.pop("profile_class")  # suppresses ide warning
         super().__init_subclass__(**kwargs)
 
-    def __init__(self, *args, **kwargs) -> None:
-        super().__init__(*args, **kwargs)
-        self._profile_list = ProfileList(profile_class=self._profile_class)
+    def __init__(self, cfg: JapaneseConfig, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._cfg = cfg
+        self._profile_list = ProfileList(cfg=self._cfg, profile_class=self._profile_class)
         self._edit_form = ProfileEditForm(profile_class=self._profile_class)
         self.setLayout(self._create_layout())
         qconnect(self._profile_list.current_item_changed, self._edit_profile)
@@ -330,7 +332,7 @@ class ProfileEdit(QWidget):
         else:
             self._edit_form.setEnabled(False)
 
-    def _apply_profile(self, item: Optional[QListWidgetItem]) -> None:
+    def _apply_profile(self, item: QListWidgetItem | None) -> None:
         if item:
             profile = self._edit_form.as_profile()
             item.setData(Qt.ItemDataRole.UserRole, profile)
@@ -353,19 +355,7 @@ class AudioProfilesEdit(ProfileEdit, profile_class=ProfileAudio):
     pass
 
 
-class GroupBoxWrapper(QGroupBox):
-    def __init__(self, settings_form: SettingsForm, *args) -> None:
-        super().__init__(*args)
-        self._form = settings_form
-        self.setTitle(settings_form.title)
-        self.setCheckable(False)
-        self.setLayout(settings_form.layout())
-
-    def as_dict(self) -> dict[str, Union[bool, str, int]]:
-        return self._form.as_dict()
-
-
-class ToolbarButtonConfig(TypedDict):
+class ToolbarButtonConfigDict(TypedDict):
     enabled: bool
     shortcut: str
     text: str
@@ -391,7 +381,7 @@ class ToolbarButtonSettingsForm(QGroupBox):
     def setButtonKeyboardShortcut(self, shortcut: str) -> None:
         return self._shortcut_edit.setValue(shortcut)
 
-    def as_dict(self) -> ToolbarButtonConfig:
+    def as_dict(self) -> ToolbarButtonConfigDict:
         return {
             "enabled": self.isChecked(),
             "shortcut": self._shortcut_edit.value(),
@@ -407,9 +397,11 @@ class ToolbarSettingsForm(QGroupBox):
     """
 
     _columns = 2
+    _widgets: dict[str, ToolbarButtonSettingsForm]
 
-    def __init__(self, *args) -> None:
-        super().__init__(*args)
+    def __init__(self, cfg: JapaneseConfig, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._cfg = cfg
         self.setTitle("Toolbar")
         self.setCheckable(False)
         self._widgets = {}
@@ -417,7 +409,8 @@ class ToolbarSettingsForm(QGroupBox):
         self.setLayout(self._make_layout())
 
     def _create_widgets(self) -> None:
-        for key, button_config in cfg.toolbar.items():
+        button_config: ToolbarButtonConfig
+        for key, button_config in self._cfg.toolbar.items():
             widget = ToolbarButtonSettingsForm()
             widget.setTitle(ui_translate(key))
             widget.setChecked(button_config.enabled)
@@ -433,7 +426,7 @@ class ToolbarSettingsForm(QGroupBox):
                 layout.addWidget(widget, row_n + 1, col_n + 1)
         return layout
 
-    def as_dict(self) -> dict[str, ToolbarButtonConfig]:
+    def as_dict(self) -> dict[str, ToolbarButtonConfigDict]:
         return {key: widget.as_dict() for key, widget in self._widgets.items()}
 
 
@@ -443,12 +436,13 @@ class AudioSourcesEditTable(QWidget):
     The stats are shown at the bottom.
     """
 
-    _audio_stats: Optional[TotalAudioStats]
+    _audio_stats: TotalAudioStats | None
     _filename_filter: str = "JSON Files (*.json);; All Files (*.*)"
 
-    def __init__(self, parent=None) -> None:
+    def __init__(self, cfg: JapaneseConfig, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self._audio_sources_table = AudioSourcesTable().populate(cfg.iter_audio_sources())
+        self._cfg = cfg
+        self._audio_sources_table = AudioSourcesTable().populate(self._cfg.iter_audio_sources())
         self._bottom_label = QLabel()
         self._audio_stats = None
         self._apply_button = QPushButton("Apply")
@@ -513,8 +507,8 @@ class AudioSourcesEditTable(QWidget):
 
     def _on_apply_clicked(self) -> None:
         self._apply_button.setEnabled(False)
-        cfg["audio_sources"] = [source.as_config_dict() for source in self.iterateConfigs()]
-        cfg.write_config()
+        self._cfg["audio_sources"] = [source.as_config_dict() for source in self.iterateConfigs()]
+        self._cfg.write_config()
         aud_src_mgr.init_sources_anki(on_finish=self._on_audio_sources_init_finished)
 
     def _on_audio_sources_init_finished(self, result: InitResult) -> None:
@@ -540,13 +534,14 @@ class AudioSourcesEditTable(QWidget):
         name, mime = QFileDialog.getOpenFileName(
             parent=cast(QWidget, self),
             caption="Load audio source from JSON File",
-            directory=cfg["last_file_save_location"],
+            directory=self._cfg["last_file_save_location"],
             filter=self._filename_filter,
         )
         if not name:
-            return tooltip("Aborted.", parent=self)
+            tooltip("Aborted.", parent=self)
+            return
         self._audio_sources_table.addSource(AudioSourceConfig(True, os.path.splitext(os.path.basename(name))[0], name))
-        cfg["last_file_save_location"] = name  # may or may not be lost
+        self._cfg["last_file_save_location"] = name  # may or may not be lost
 
     def iterateConfigs(self) -> Iterable[AudioSourceConfig]:
         return self._audio_sources_table.iterateConfigs()
@@ -580,29 +575,30 @@ class PitchStatsLabel(QLabel):
 class SettingsDialog(AnkiSaveAndRestoreGeomDialog, MgrPropMixIn):
     name: str = "ajt__japanese_options"
 
-    def __init__(self, *args) -> None:
-        super().__init__(*args)
+    def __init__(self, cfg: JapaneseConfig, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._cfg = cfg
 
         # Furigana tab
-        self._furigana_profiles_edit = FuriganaProfilesEdit()
+        self._furigana_profiles_edit = FuriganaProfilesEdit(cfg=self._cfg)
         self._furigana_settings = GroupBoxWrapper(FuriganaSettingsForm(cfg.furigana))
         self._color_codes_settings = GroupBoxWrapper(PitchColorCodesSettingsForm(cfg.pitch_color_codes))
 
         # Pitch tab
-        self._pitch_profiles_edit = PitchProfilesEdit()
+        self._pitch_profiles_edit = PitchProfilesEdit(cfg=self._cfg)
         self._pitch_settings = GroupBoxWrapper(PitchSettingsForm(cfg.pitch_accent))
-        self._svg_settings = SvgSettingsWidget(cfg.svg_graphs)
+        self._svg_settings = SvgSettingsWidget(cfg)
         self._pitch_stats_label = PitchStatsLabel()
 
         # Audio tab
-        self._audio_profiles_edit = AudioProfilesEdit()
+        self._audio_profiles_edit = AudioProfilesEdit(cfg=self._cfg)
         self._audio_settings = GroupBoxWrapper(AudioSettingsForm(cfg.audio_settings))
 
         # Audio sources
-        self._audio_sources_edit = AudioSourcesEditTable()
+        self._audio_sources_edit = AudioSourcesEditTable(cfg=self._cfg)
 
         # Menus tab
-        self._toolbar_settings = ToolbarSettingsForm()
+        self._toolbar_settings = ToolbarSettingsForm(cfg=self._cfg)
         self._context_menu_settings = GroupBoxWrapper(ContextMenuSettingsForm(cfg.context_menu))
         self._forvo_settings = GroupBoxWrapper(ForvoSettingsForm(cfg.forvo))
 
@@ -702,23 +698,24 @@ class SettingsDialog(AnkiSaveAndRestoreGeomDialog, MgrPropMixIn):
 
     def accept(self) -> None:
         # https://doc.qt.io/qt-6/qdialog.html#accept
-        cfg["pitch_accent"].update(self._pitch_settings.as_dict())
-        cfg["svg_graphs"].update(self._svg_settings.as_dict())
-        cfg["furigana"].update(self._furigana_settings.as_dict())
-        cfg["pitch_color_codes"].update(self._color_codes_settings.as_dict())
-        cfg["context_menu"].update(self._context_menu_settings.as_dict())
-        cfg["forvo"].update(self._forvo_settings.as_dict())
-        cfg["toolbar"].update(self._toolbar_settings.as_dict())
-        cfg["profiles"] = [
+        self._cfg["pitch_accent"].update(self._pitch_settings.as_dict())
+        self._cfg["svg_graphs"].update(self._svg_settings.svg_settings_as_dict())
+        self._cfg["svg_graph_colors"].update(self._svg_settings.svg_colors_as_dict())
+        self._cfg["furigana"].update(self._furigana_settings.as_dict())
+        self._cfg["pitch_color_codes"].update(self._color_codes_settings.as_dict())
+        self._cfg["context_menu"].update(self._context_menu_settings.as_dict())
+        self._cfg["forvo"].update(self._forvo_settings.as_dict())
+        self._cfg["toolbar"].update(self._toolbar_settings.as_dict())
+        self._cfg["profiles"] = [
             *self._furigana_profiles_edit.as_list(),
             *self._pitch_profiles_edit.as_list(),
             *self._audio_profiles_edit.as_list(),
         ]
-        cfg["audio_sources"] = [source.as_config_dict() for source in self._audio_sources_edit.iterateConfigs()]
-        cfg["audio_settings"].update(self._audio_settings.as_dict())
+        self._cfg["audio_sources"] = [source.as_config_dict() for source in self._audio_sources_edit.iterateConfigs()]
+        self._cfg["audio_settings"].update(self._audio_settings.as_dict())
         # Write the new data to disk
-        cfg.del_deprecated_keys()
-        cfg.write_config()
+        self._cfg.del_deprecated_keys()
+        self._cfg.write_config()
         self._accents_override.save_to_disk()
         # Reload
         acc_dict.reload_user_accents_from_disk()
@@ -732,7 +729,7 @@ class SettingsDialog(AnkiSaveAndRestoreGeomDialog, MgrPropMixIn):
             d = ConfigEditor(
                 dlg=cast(AddonsDialog, self),
                 addon=THIS_ADDON_MODULE,
-                conf=cfg.dict_copy(),
+                conf=self._cfg.dict_copy(),
             )
             qconnect(d.accepted, self.reject)
 
@@ -740,21 +737,22 @@ class SettingsDialog(AnkiSaveAndRestoreGeomDialog, MgrPropMixIn):
         qconnect(b.clicked, on_advanced_clicked)
 
 
-def add_settings_action(root_menu: QMenu) -> None:
-    menu_action = QAction("Japanese Options...", root_menu)
-    qconnect(menu_action.triggered, lambda: SettingsDialog(mw))
+def add_settings_action(cfg: JapaneseConfig, root_menu: QMenu) -> None:
+    menu_action = QAction("🇯🇵 Japanese Options...", root_menu)
+    qconnect(menu_action.triggered, lambda: SettingsDialog(cfg=cfg, parent=root_menu.window()))
     root_menu.addAction(menu_action)
 
 
 def add_deck_download_action(root_menu: QMenu) -> None:
-    menu_action = QAction("Download example deck", root_menu)
+    menu_action = QAction("🗂️ Download example deck", root_menu)
     qconnect(menu_action.triggered, lambda: openLink(EXAMPLE_DECK_ANKIWEB_URL))
     root_menu.addAction(menu_action)
 
 
 def init() -> None:
+    cfg = get_global_config()
     root_menu = menu_root_entry()
-    add_settings_action(root_menu)
+    add_settings_action(cfg, root_menu)
     add_deck_download_action(root_menu)
-    set_config_action(lambda: SettingsDialog(mw))
+    set_config_action(lambda: SettingsDialog(cfg=cfg, parent=root_menu.window()))
     set_config_update_action(cfg.update_from_addon_manager)

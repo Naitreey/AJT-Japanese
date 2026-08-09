@@ -1,10 +1,10 @@
 # Copyright: Ajatt-Tools and contributors; https://github.com/Ajatt-Tools
 # License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
-import dataclasses
-from collections.abc import Hashable, Iterable, Sequence
-from typing import Callable, Optional, TypeVar
+import functools
+from collections.abc import Callable, Hashable, Iterable, Sequence
+from typing import TypeVar
 
-from ..config_view import FuriganaConfigView, JapaneseConfig
+from ..config_view import FuriganaConfigView, JapaneseConfig, get_global_config
 from ..database.sqlite3_buddy import Sqlite3Buddy
 from ..helpers.common_kana import adjust_to_inflection
 from ..helpers.consts import LONG_VOWEL_MARK
@@ -15,7 +15,11 @@ from ..mecab_controller import MecabController, format_output, is_kana_str, to_h
 from ..mecab_controller.basic_types import Inflection, MecabParsedToken, PartOfSpeech
 from ..mecab_controller.unify_readings import literal_pronunciation as pr
 from ..mecab_controller.unify_readings import unify_repr
-from ..pitch_accents.accent_lookup import AccentLookup
+from ..pitch_accents.accent_lookup import (
+    AccentLookup,
+    get_global_accent_lookup,
+    get_global_mecab,
+)
 from ..pitch_accents.basic_types import AccDbParsedToken, PitchAccentEntry
 from ..pitch_accents.common import FormattedEntry
 from .color_code_wrapper import ColorCodeWrapper
@@ -24,7 +28,7 @@ from .furigana_list import FuriganaList
 T = TypeVar("T")
 
 
-def as_self(val):
+def as_self(val: str) -> str:
     return val
 
 
@@ -34,13 +38,13 @@ class FuriganaGen:
     _mecab: MecabController
     _lookup: AccentLookup
 
-    def __init__(self, cfg: JapaneseConfig, lookup: AccentLookup, mecab: Optional[MecabController] = None) -> None:
+    def __init__(self, cfg: JapaneseConfig, lookup: AccentLookup, mecab: MecabController | None = None) -> None:
         self._cfg = cfg
         self._fcfg = cfg.furigana
         self._lookup = lookup
         self._mecab = mecab or self._lookup.mecab
 
-    def with_new_buddy(self, db: Sqlite3Buddy):
+    def with_new_buddy(self, db: Sqlite3Buddy) -> "FuriganaGen":
         return type(self)(
             cfg=self._cfg,
             mecab=self._mecab,
@@ -84,7 +88,7 @@ class FuriganaGen:
             )
         ).strip()
 
-    def mecab_single_word(self, token: str) -> Optional[MecabParsedToken]:
+    def mecab_single_word(self, token: str) -> MecabParsedToken | None:
         if (out := self._mecab.translate(token)) and out[0].word == token:
             return out[0]
         return None
@@ -268,3 +272,13 @@ class FuriganaGen:
     def iter_accents(self, word: str) -> Iterable[FormattedEntry]:
         if word in (accents := self._lookup.get_pronunciations(word, recurse=False)):
             yield from accents[word]
+
+
+@functools.cache
+def get_global_furigana_generator() -> FuriganaGen:
+    """Return the cached FuriganaGen instance for Anki sessions."""
+    return FuriganaGen(
+        cfg=get_global_config(),
+        lookup=get_global_accent_lookup(),
+        mecab=get_global_mecab(),
+    )

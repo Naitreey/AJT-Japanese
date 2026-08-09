@@ -6,13 +6,14 @@ import dataclasses
 import enum
 import re
 import sys
-from typing import Optional, Union
+from collections.abc import Sequence
 
 import requests
-from bs4 import BeautifulSoup, PageElement, ResultSet, Tag
+from bs4 import BeautifulSoup, PageElement, Tag
 
 from ..config_view import ForvoAudioFormat, ForvoSettingsConfigView
 from ..helpers.http_client import create_session
+from ..helpers.regex import RE_SPACES
 from .basic_types import AudioManagerExceptionBase, FileUrlData
 from .source_manager import normalize_filename
 
@@ -20,6 +21,8 @@ from .source_manager import normalize_filename
 # Config default values
 @dataclasses.dataclass
 class ForvoConfig:
+    """Forvo client configuration; preferred usernames/countries are lowercased on init."""
+
     enable_forvo_search: bool = True
     language: str = "ja"
     preferred_usernames: list[str] = dataclasses.field(default_factory=list)
@@ -53,21 +56,27 @@ def file_type(file: str) -> str:
 
 
 class ForvoGender(enum.Enum):
+    """Gender of a Forvo pronunciation's author, used in filenames."""
+
     male = "♂"
     female = "♀"
 
 
 @dataclasses.dataclass
 class ForvoPronunciation:
+    """One Forvo pronunciation result with optional author metadata."""
+
     word: str
     username: str
     audio_url: str
-    gender: Optional[ForvoGender] = None
-    country: Optional[str] = None
+    gender: ForvoGender | None = None
+    country: str | None = None
 
 
 @dataclasses.dataclass
 class ForvoFilenameBuilder:
+    """Build audio filenames from pronunciation metadata, honoring visibility settings."""
+
     show_gender: bool
     show_country: bool
 
@@ -87,7 +96,29 @@ class ForvoFilenameBuilder:
 RE_FIND_USERNAME = re.compile(r"Pronunciation by(?P<username>[^()]+)")
 RE_FIND_GENDER = re.compile(r"\((?P<gender>Male|Female)")
 RE_FIND_COUNTRY = re.compile(r"\((?:Male|Female) from (?P<country>[^()]+)")
-RE_SPACES = re.compile(r"\s+")
+# Forvo's JavaScript Play() takes its file paths as positional arguments.
+RE_PLAY_ARG = re.compile(r"(?P<play_arg>[^',()]+)")
+
+
+@enum.unique
+class PlayArgIndex(enum.Enum):
+    """Positional indices of the normalized and raw file path arguments in Forvo's Play()."""
+
+    ogg_normalized = 5
+    ogg_raw = 2
+    mp3_normalized = 4
+    mp3_raw = 1
+
+
+def preference_index(value: str | None, preferred: Sequence[str]) -> int:
+    """Return the value's position in the preferred list, or sys.maxsize if absent."""
+    # Country may be None when the regex misses; treat such pronunciations as unpreferred.
+    if value is None:
+        return sys.maxsize
+    try:
+        return preferred.index(value.lower())
+    except ValueError:
+        return sys.maxsize
 
 
 def find_username(result: PageElement) -> str:
@@ -101,21 +132,24 @@ def find_username(result: PageElement) -> str:
     return "Unknown"
 
 
-def find_gender(result: PageElement) -> Optional[ForvoGender]:
+def find_gender(result: PageElement) -> ForvoGender | None:
+    """Extract the author's gender from a Forvo result element, if present."""
     if match := re.search(RE_FIND_GENDER, result.get_text(strip=True)):
         # noinspection PyTypeChecker
         return ForvoGender[match.group("gender").strip().lower()]
     return None
 
 
-def find_country(result: PageElement) -> Optional[str]:
+def find_country(result: PageElement) -> str | None:
+    """Extract the author's country from a Forvo result element, if present."""
     if match := re.search(RE_FIND_COUNTRY, result.get_text(strip=True)):
         return match.group("country").strip()
     return None
 
 
 def audio_transcription_from_play_button(element: Tag) -> str:
-    return re.sub(RE_SPACES, "_", element.text.removesuffix("pronunciation").strip())
+    """Return the pronounced word from a Forvo play button, filename-safe."""
+    return re.sub(RE_SPACES, "_", element.text.strip().removesuffix("pronunciation").strip())
 
 
 def make_search_result_filename(audio_url: str, word: str, lang: str) -> str:
@@ -130,8 +164,8 @@ def make_search_result_filename(audio_url: str, word: str, lang: str) -> str:
 class ForvoClientException(AudioManagerExceptionBase):
     word: str
     explanation: str
-    response: Optional[requests.Response] = None
-    exception: Optional[Exception] = None
+    response: requests.Response | None = None
+    exception: Exception | None = None
 
     def __str__(self) -> str:
         return self.explanation
@@ -143,8 +177,8 @@ class FullForvoResult:
     Used to retrieve all results when using Anki's QueryOp
     """
 
-    error_word: Optional[Exception] = None
-    error_search: Optional[Exception] = None
+    error_word: Exception | None = None
+    error_search: Exception | None = None
     files: list[FileUrlData] = dataclasses.field(default_factory=list)
 
 
@@ -155,10 +189,10 @@ class ForvoClient:
 
     _server_host: str = "https://forvo.com"
     _audio_http_host: str = "https://audio12.forvo.com"
-    _config: Union[ForvoConfig, ForvoSettingsConfigView]
+    _config: ForvoConfig | ForvoSettingsConfigView
     _session: requests.Session
 
-    def __init__(self, config: Union[ForvoConfig, ForvoSettingsConfigView]) -> None:
+    def __init__(self, config: ForvoConfig | ForvoSettingsConfigView) -> None:
         self._config = config
         self._session = create_session(self._config.retry_attempts)
 
@@ -194,7 +228,8 @@ class ForvoClient:
             )
         return response
 
-    def find_pronunciations(self, results: ResultSet, word: str) -> list[ForvoPronunciation]:
+    def find_pronunciations(self, results: Sequence[Tag], word: str) -> list[ForvoPronunciation]:
+        """Build pronunciation results from Forvo result elements for a word."""
         pronunciations: list[ForvoPronunciation] = []
         for result in results:
             pronunciation = ForvoPronunciation(
@@ -209,46 +244,38 @@ class ForvoClient:
             pronunciations.append(pronunciation)
         return pronunciations
 
+    def _sort_key(self, pronunciation: ForvoPronunciation) -> tuple[int, int]:
+        """Return the (username, country) preference index pair used for sorting."""
+        # If the username isn't in the preferred lists, put it at the end
+        return (
+            preference_index(pronunciation.username, self._config.preferred_usernames),
+            preference_index(pronunciation.country, self._config.preferred_countries),
+        )
+
     def sort_pronunciations(self, pronunciations: list[ForvoPronunciation]) -> list[ForvoPronunciation]:
+        """Order the list based on preferred_usernames and preferred_countries.
+
+        Preferred usernames take priority over preferred countries.
+        If a value isn't in the preferred lists, the pronunciation goes last.
         """
-        Order the list based on preferred_usernames and preferred_countries
-        Preferred usernames takes priority over preferred countries
-        """
-
-        def username_key(pronunciation: ForvoPronunciation) -> int:
-            try:
-                return self._config.preferred_usernames.index(pronunciation.username.lower())
-            except ValueError:
-                return sys.maxsize
-
-        def country_key(pronunciation: ForvoPronunciation) -> int:
-            try:
-                return self._config.preferred_countries.index(pronunciation.country.lower())
-            except ValueError:
-                return sys.maxsize
-
-        def sort_key(pronunciation: ForvoPronunciation) -> tuple[int, int]:
-            # If the username isn't in the preferred lists, put it at the end
-            return username_key(pronunciation), country_key(pronunciation)
-
-        return sorted(pronunciations, key=sort_key)
+        return sorted(pronunciations, key=self._sort_key)
 
     def _extract_url(self, element: Tag) -> str:
         play = element["onclick"]
-        # We are interested in Forvo's javascript Play function which takes in some parameters to play the audio
+        # We are interested in Forvo's JavaScript Play function which takes in some parameters to play the audio
         # Example: Play(3060224,'OTQyN...','OTQyN..',false,'Yy9wL2NwXzk0MjYzOTZfNzZfMzM1NDkxNS5tcDM=','Yy9wL...','h')
         # Match anything that isn't commas, parentheses or quotes to capture the function arguments
         # Regex will match something like ["Play", "3060224", ...]
-        play_args = re.findall(r"([^',()]+)", play)[1:]
+        play_args = RE_PLAY_ARG.findall(play)[1:]
 
         # Forvo has two locations for mp3, /audios/mp3 and just /mp3
         # /audios/mp3 is normalized and has the filename in the 5th argument of Play base64 encoded
         # /mp3 is raw and has the filename in the 2nd argument of Play encoded
 
         if self._config.audio_format == ForvoAudioFormat.ogg:
-            normalized_arg, raw_arg = 5, 2
+            normalized_arg, raw_arg = PlayArgIndex.ogg_normalized.value, PlayArgIndex.ogg_raw.value
         elif self._config.audio_format == ForvoAudioFormat.mp3:
-            normalized_arg, raw_arg = 4, 1
+            normalized_arg, raw_arg = PlayArgIndex.mp3_normalized.value, PlayArgIndex.mp3_raw.value
         else:
             raise ValueError(f"unsupported audio format: {self._config.audio_format.name}")
 

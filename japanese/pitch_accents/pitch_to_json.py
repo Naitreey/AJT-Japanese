@@ -2,18 +2,16 @@
 # License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
 import dataclasses
 import io
-import json
 import typing
 
 from .common import FormattedEntry, replace_degree_with_dakuten
 from .entry_to_moras import (
     Mora,
-    MoraFlag,
     MoraSequence,
-    PitchLevel,
     Quark,
     entry_to_moras,
 )
+from .svg_graph_types import PitchLevel, SvgMoraFlag
 
 
 class MoraOutputJson(typing.TypedDict):
@@ -33,7 +31,7 @@ class MoraSequenceOutputJson(typing.TypedDict):
 @dataclasses.dataclass
 class MoraCombined:
     txt: str
-    flags: MoraFlag
+    flags: SvgMoraFlag
     level: PitchLevel
 
 
@@ -55,7 +53,7 @@ def mora_to_dict(mora: MoraCombined) -> MoraOutputJson:
     return {
         "txt": mora.txt,
         "level": mora.level.name,
-        "flags": [flag.name for flag in MoraFlag if flag in mora.flags],
+        "flags": [flag.name for flag in SvgMoraFlag if flag in mora.flags],
     }
 
 
@@ -65,7 +63,7 @@ def mora_sequence_to_dict(seq: MoraSequence) -> MoraSequenceOutputJson:
         "katakana_reading": seq.entry.katakana_reading,
         "pitch_number": seq.entry.pitch_number,
         "pitch_type": seq.pitch_type.name,
-        "moras": [mora_to_dict(combine_mora(mora)) for mora in seq.moras if not mora.is_trailing()],
+        "moras": [mora_to_dict(combine_mora(mora)) for mora in seq.moras if not mora.is_trailing],
     }
 
 
