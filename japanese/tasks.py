@@ -234,16 +234,26 @@ class DoTasks:
             changed = True
 
         if self._can_fill_destination(task) and (src_text := self._src_text(task)):
-            self._note[task.destination] = DoTask(
+            old_text = self._note[task.destination]
+            new_text = DoTask(
                 task,
                 self._caller,
                 db,
                 self._cfg,
             ).run(
                 src_text,
-                self._note[task.destination],
+                old_text,
             )
-            changed = True
+            # Only report a change if the field value actually changed. Reporting a
+            # spurious change makes on_focus_lost() return True, which tells Anki to
+            # reload the editor (loadNoteKeepingFocus). When generation yields nothing
+            # usable (e.g. a word absent from the pitch dict, or furigana equal to the
+            # source), the destination stays empty/fillable, so the reload re-fires the
+            # unfocus hook and the editor reloads on a loop -- stealing focus and
+            # scrolling the current field into view (breaks Tab, snaps the dialog back).
+            if new_text != old_text:
+                self._note[task.destination] = new_text
+                changed = True
         return changed
 
     def _can_fill_destination(self, task: Profile) -> bool:

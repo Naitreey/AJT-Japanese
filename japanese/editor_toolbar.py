@@ -2,6 +2,7 @@
 # License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
 
 import functools
+import json
 from collections.abc import Callable, Iterable
 from typing import NamedTuple
 
@@ -108,6 +109,26 @@ def get_note_value(note: Note, field_name: str) -> str | None:
         return None
 
 
+def push_note_to_editor(editor: Editor) -> None:
+    """
+    Reflect the in-memory note's field values in the editor's webview WITHOUT
+    reloading the note.
+
+    Unlike Editor.loadNote()/loadNoteKeepingFocus(), this does not rebuild the
+    editor or move focus. loadNote(focusTo=0) yanks focus to the first field
+    whenever the editor has no currently focused field -- which is exactly the
+    state left behind after a modal dialog (the Audio Search window) closes. That
+    focus jump fights the user's next Tab and resets the Add dialog's scroll
+    position. Pushing the fields with setFields() avoids both.
+    """
+    assert editor.note is not None
+    data = [
+        (name, editor.mw.col.media.escape_media_filenames(value))
+        for name, value in editor.note.items()
+    ]
+    editor.web.eval(f'require("anki/ui").loaded.then(() => setFields({json.dumps(data)}));')
+
+
 class EditorMenus:
     """Manages AJT Japanese toolbar buttons in the Anki editor."""
 
@@ -117,8 +138,11 @@ class EditorMenus:
         self._cfg = cfg
         self._fgen = fgen
 
-    def _search_audio(self, editor: Editor) -> None:
-        """Open the audio search dialog, insert selected audio tags, and trigger download."""
+    def _search_audio(self, editor: Editor) -> bool:
+        """Open the audio search dialog, insert selected audio tags, and trigger download.
+
+        Returns True if audio was added to the note, False otherwise.
+        """
         # the caller should have ensured that editor.note is not None.
 
         assert editor.note, "Note must be present."
@@ -147,12 +171,12 @@ class EditorMenus:
 
             if not is_accepted:
                 # The user pressed "Cancel". Nothing to do.
-                return
+                return False
 
             # process results
             results = dialog.files_to_add()
             if not results:
-                return
+                return False
 
             # Pre-reserve filenames so that [sound:...] tags use the actual (normalized) names.
             audio_tags, reserved = session.reserve_and_format_tags(results)
@@ -162,6 +186,33 @@ class EditorMenus:
                 + audio_tags
             )
             session.download_reserved(reserved)
+            return True
+
+    def _add_audio_to_note(self, editor: Editor) -> None:
+        """
+        Toolbar handler for the audio-search button.
+
+        Deliberately NOT wrapped in modify_note(): modify_note() reloads the note via
+        note_reload() -> loadNote(focusTo=0) after the dialog closes, which snaps focus
+        back to the first field and scrolls the Add dialog to the top. Instead, push
+        the appended audio tag into the webview without a focus-stealing reload, and
+        persist to the collection only for existing notes.
+        """
+        if editor.note is None:
+            return
+        if not self._search_audio(editor):
+            # The dialog was cancelled or no audio was added: nothing changed.
+            return
+        # Show the appended audio tag without a reload that would steal focus/scroll.
+        push_note_to_editor(editor)
+        # New notes in the "Add" window (id == 0) are saved later by Anki from the
+        # webview, so no DB write is needed. Persist edits to existing notes.
+        if editor.note.id > 0:
+            note = editor.note
+            CollectionOp(
+                parent=editor.widget,
+                op=lambda col: carefully_update_note(col, note),
+            ).run_in_background()
 
     def _query_buttons(self) -> Iterable[ToolbarButton]:
         """Yield all configured toolbar buttons with their actions and tooltips."""
@@ -214,7 +265,7 @@ class EditorMenus:
             ),
             ToolbarButton(
                 id="audio_search_button",
-                on_press=modify_note(self._search_audio),
+                on_press=self._add_audio_to_note,
                 tip="Search audio files to add to note",
                 conf=self._cfg.toolbar.audio_search_button,
             ),
