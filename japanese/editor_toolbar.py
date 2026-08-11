@@ -122,11 +122,26 @@ def push_note_to_editor(editor: Editor) -> None:
     position. Pushing the fields with setFields() avoids both.
     """
     assert editor.note is not None
-    data = [
-        (name, editor.mw.col.media.escape_media_filenames(value))
-        for name, value in editor.note.items()
-    ]
-    editor.web.eval(f'require("anki/ui").loaded.then(() => setFields({json.dumps(data)}));')
+    names, values = [], []
+    for name, value in editor.note.items():
+        names.append(name)
+        values.append(editor.mw.col.media.escape_media_filenames(value))
+    # Anki 26.08 changed setFields(): it used to take a single list of (name, content)
+    # pairs and now takes two arrays, the field names and the field contents. Handing
+    # the pairs to the new API stores them as the field names -- every label in the
+    # editor turns into "name,content" -- and then throws on the missing second
+    # argument, so no content reaches the webview at all. The arity of setFields
+    # tells the two APIs apart.
+    editor.web.eval(
+        f"""require("anki/ui").loaded.then(() => {{
+    const names = {json.dumps(names)}, values = {json.dumps(values)};
+    if (setFields.length >= 2) {{
+        setFields(names, values);
+    }} else {{
+        setFields(names.map((name, i) => [name, values[i]]));
+    }}
+}});"""
+    )
 
 
 class EditorMenus:
