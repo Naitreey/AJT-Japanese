@@ -19,6 +19,7 @@ def start_addon() -> None:
     from . import (
         bulk_add,
         context_menu,
+        editor_notes,
         editor_toolbar,
         gui,
         kanjigrid_addon,
@@ -33,6 +34,7 @@ def start_addon() -> None:
     # Ensure that CSS and other resources are loaded.
     anki_addon_set_web_exports()
 
+    editor_notes.init()
     tasks.init()
     lookup_dialog.init()
     bulk_add.init()

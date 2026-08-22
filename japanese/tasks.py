@@ -22,6 +22,7 @@ from .audio_manager.download_results import (
 )
 from .config_view import JapaneseConfig, get_global_config
 from .database.sqlite3_buddy import Sqlite3Buddy
+from .editor_notes import find_editor_for_note, push_note_to_editor
 from .furigana.gen_furigana import FuriganaGen
 from .helpers.profiles import (
     PitchOutputFormat,
@@ -309,13 +310,33 @@ class Tasks:
             ).run()
 
     def on_focus_lost(self, changed: bool, note: Note, field_idx: int) -> bool:
-        """Hook callback: generate fields when the editor loses focus on a field."""
-        return DoTasks(
+        """
+        Hook callback: generate fields when the editor loses focus on a field.
+
+        Returning True asks Anki to reload the editor (loadNoteKeepingFocus), and that
+        reload ends in focusField() -> refocus() -> `element.blur(); element.focus()`.
+        The focus() scrolls the field into view, and the blur() makes the editor send
+        another "blur:" bridge command, which lands right back here -- so a single reload
+        can turn into a loop that pins the dialog's scroll position and eats Tab presses.
+        Show the generated text by pushing it into the webview instead, and hand back the
+        `changed` we were given.
+
+        This is a filter hook: `changed` may already be True because of another add-on,
+        and returning False there would cancel *its* reload.
+        """
+        generated = DoTasks(
             note=note,
             cfg=self._cfg,
             caller=TaskCaller.focus_lost,
             src_field=note.keys()[field_idx],
-        ).run(changed=changed)
+        ).run()
+        if not generated:
+            return changed
+        if (editor := find_editor_for_note(note)) is not None:
+            push_note_to_editor(editor)
+            return changed
+        # Nothing to push to. Fall back to Anki's reload so the new text is at least shown.
+        return True
 
 
 # Entry point
