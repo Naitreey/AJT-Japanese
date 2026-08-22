@@ -48,8 +48,7 @@ def modify_field(func: Callable[[str], str]) -> Callable[[Editor], None]:
     """Decorator that applies a string-transforming function to the current editor field.
 
     The wrapped function receives the current field's text and returns the modified text.
-    The update is performed as a single undoable CollectionOp, then pushed to the webview
-    without a reload (see push_note_to_editor).
+    The update is performed as a single undoable CollectionOp.
     """
 
     def collection_op(col: anki.collection.Collection, note: Note, field_n: int) -> OpChanges:
@@ -60,21 +59,13 @@ def modify_field(func: Callable[[str], str]) -> Callable[[Editor], None]:
 
     @functools.wraps(func)
     def decorator(editor: Editor) -> None:
-        if (note := editor.note) is None or (field_n := editor.currentField) is None:
-            return
-        if note.id <= 0:
-            # "Add" window: the note is not in the collection yet, so there is nothing to
-            # save and no undo entry worth creating. Skipping the CollectionOp also avoids
-            # Anki's own op_did_execute -> loadNote(focusTo=0), which resets focus/scroll.
-            note.fields[field_n] = func(note.fields[field_n])
-            push_note_to_editor(editor)
-            return
-        CollectionOp(
-            parent=editor.widget,
-            op=lambda col: collection_op(col, note, field_n),
-        ).success(
-            lambda out: push_note_to_editor(editor),
-        ).run_in_background()
+        if (note := editor.note) and (field_n := editor.currentField) is not None:
+            CollectionOp(
+                parent=editor.widget,
+                op=lambda col: collection_op(col, note, field_n),
+            ).success(
+                lambda out: editor.loadNoteKeepingFocus(),
+            ).run_in_background()
 
     return decorator
 
@@ -83,24 +74,25 @@ def modify_note(func: Callable[[Editor], object]) -> Callable[[Editor], None]:
     """Decorator that runs a note-modifying function and persists the result.
 
     The wrapped function receives the Editor and may mutate editor.note in place.
-    After it returns, the note is saved via a CollectionOp and the new field values are
-    pushed to the webview without a reload (see push_note_to_editor).
+    After it returns, the note is saved via a CollectionOp and the editor is reloaded.
     """
+
+    def note_reload(editor: Editor) -> None:
+        if editor.currentField is None:
+            editor.loadNote(focusTo=0)
+        else:
+            editor.loadNoteKeepingFocus()
 
     @functools.wraps(func)
     def decorator(editor: Editor) -> None:
         # Note must be set to proceed.
-        if (note := editor.note) is None:
-            return
-        func(editor)
-        push_note_to_editor(editor)
-        # New notes in the "Add" window (id == 0) are saved later by Anki from the webview.
-        # Running a CollectionOp for them writes nothing and makes Anki reload the editor,
-        # which resets focus and scroll, so only persist notes that already exist.
-        if note.id > 0:
+        if editor.note:
+            func(editor)
             CollectionOp(
                 parent=editor.widget,
-                op=lambda col: carefully_update_note(col, note),
+                op=lambda col: carefully_update_note(col, editor.note),
+            ).success(
+                lambda out: note_reload(editor),
             ).run_in_background()
 
     return decorator
@@ -180,10 +172,11 @@ class EditorMenus:
         """
         Toolbar handler for the audio-search button.
 
-        Deliberately NOT wrapped in modify_note(): modify_note() unconditionally runs a
-        CollectionOp and pushes to the webview, but the Audio Search dialog is dismissed
-        without adding anything most of the time. Do that work only when audio was really
-        added, and persist to the collection only for existing notes.
+        Deliberately NOT wrapped in modify_note(): modify_note() reloads the note via
+        note_reload() -> loadNote(focusTo=0) after the dialog closes, which snaps focus
+        back to the first field and scrolls the Add dialog to the top. Instead, push
+        the appended audio tag into the webview without a focus-stealing reload, and
+        persist to the collection only for existing notes.
         """
         if editor.note is None:
             return

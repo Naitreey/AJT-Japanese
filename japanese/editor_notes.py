@@ -10,8 +10,9 @@ Anki's Editor.loadNote()/loadNoteKeepingFocus() rebuild the editor and end with
 into view (there is no preventScroll), and `element.blur()` makes the editor send another
 `blur:` bridge command, which re-enters whatever asked for the reload in the first place.
 One reload can therefore turn into a self-feeding loop that pins the scroll position and
-fights Tab. This add-on never calls loadNote(); it pushes field values with `setFields()`,
-which touches neither focus nor scroll.
+fights Tab. Where a reload is not wanted, push field values with `setFields()` instead --
+it touches neither focus nor scroll. The toolbar buttons still use Anki's reload on
+purpose: it is what makes their result appear immediately.
 """
 
 import json
